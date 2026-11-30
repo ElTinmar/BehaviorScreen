@@ -54,3 +54,13 @@ def test_count_bins_widen_for_busy_behaviors() -> None:
     assert width == 6 and k == 10 and count_labels(width, k)[:3] == ["0", "1–6", "7–12"] and count_labels(width, k)[-1] == "55+"
     assert count_shares(busy, width, k)[:2].tolist() == [1 / 60, 6 / 60] and count_labels(1, 4) == ["0", "1", "2", "3", "4+"]
     assert np.isclose(count_shares(busy, width, k).sum(), 1) and count_bins(SimpleNamespace(stream_event_counts=np.array([0, 1, 3])))[0] == 1
+
+
+def test_intervals_run_from_the_previous_bout_of_any_kind() -> None:
+    from BehaviorScreen.point_process.tests.conftest import reference_dataset
+    from BehaviorScreen.screen.line_tests.tier1_omnibus import bout_intervals, interval_edges, interval_shares
+    data = reference_dataset(num_fish=4, num_trials=2, duration_s=6.0)
+    intervals = bout_intervals(data)
+    assert intervals.min() >= 0.075 and len(intervals) <= len(data.event_times)  # the fixture's refractory gap, measured from any bout
+    edges = interval_edges(data)
+    assert edges[0] < intervals.min() and np.isclose(interval_shares(data, edges).sum(), 1)
