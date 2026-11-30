@@ -38,7 +38,7 @@ CHECK_LABELS = {
     "max_fish_total": "Max events / fish",
     "gap_q10": "Gap, 10th pct (s)",
     "gap_median": "Gap, median (s)",
-    "median_fish_fano": "Median within-fish Fano",
+    "median_fish_fano": "Median Fano$_{trial}$",
 }
 
 
@@ -218,8 +218,8 @@ class DiagnosticsMixin:
         ax.axhline(1.0, color=INK, ls=":", lw=1)
         ax.set_yscale("log")
         ax.legend(loc="upper left", fontsize=8, frameon=False)
-        ax.set_title(f"Variance across a fish's trials\nmedian Fano {_p_value(gof, 'median_fish_fano')}")
-        _style(ax, "Fish, sorted (percentile)", "Fano factor of events per trial")
+        ax.set_title(f"Fano$_{{trial}}$: variance / mean of a fish's events per trial\nmedian {_p_value(gof, 'median_fish_fano')}")
+        _style(ax, "Fish, sorted (percentile)", "Fano$_{trial}$")
 
     def plot_panel_checks(self, gof: Dict[str, Any], ax: plt.Axes) -> None:
         """Observed value, bootstrap interval and p-value of every check, and the omnibus p-value."""

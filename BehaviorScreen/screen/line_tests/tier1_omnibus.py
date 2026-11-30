@@ -1053,7 +1053,7 @@ def plot_fano_check(ax: plt.Axes, dataset: PointProcessDataset, pred: Dict) -> N
     ax.axhline(1.0, color="0.6", lw=0.8, ls=":", zorder=0)
     ax.fill_between(ranks, *pred["fano"], color="crimson", alpha=0.15, lw=0)
     ax.plot(ranks, fanos, "o", color="black", ms=3)
-    ax.set(yscale="log", xlabel="fish, sorted", ylabel="Fano factor")
+    ax.set(yscale="log", xlabel="fish, sorted", ylabel="Fano$_{trial}$\n(var / mean)")
     ax.xaxis.set_major_locator(MaxNLocator(integer=True))
     plain_log_ticks(ax.yaxis)
 
