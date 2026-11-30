@@ -22,7 +22,7 @@ from tqdm import tqdm
 import matplotlib.pyplot as plt
 from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.axis import Axis
-from matplotlib.ticker import FuncFormatter, LogLocator, MaxNLocator, NullFormatter
+from matplotlib.ticker import FuncFormatter, Locator, MaxNLocator, NullFormatter
 from scipy.cluster.hierarchy import dendrogram as tree_layout, leaves_list, linkage
 
 from BehaviorScreen.point_process.point_process import PointProcess
@@ -1039,9 +1039,24 @@ def plot_count_checks(ax_fish: plt.Axes, ax_counts: plt.Axes, dataset: PointProc
     ax_counts.set(xlabel=f"{what} in a trial", ylabel="share of trials", ylim=(0, 1), xlim=(-0.6, x[-1] + 0.6))
 
 
+class PlainLogLocator(Locator):
+    """Ticks at 1, 2 and 5 times the powers of ten in view, or at the powers alone where those would be more than 7."""
+
+    def __call__(self) -> List[float]:
+        return self.tick_values(*self.axis.get_view_interval())
+
+    def tick_values(self, vmin: float, vmax: float) -> List[float]:
+        decades = np.arange(np.floor(np.log10(vmin)), np.ceil(np.log10(vmax)) + 1)
+        for subs in ((1, 2, 5), (1,)):
+            ticks = [m * 10.0 ** d for d in decades for m in subs if vmin <= m * 10.0 ** d <= vmax]
+            if len(ticks) <= 7:
+                break
+        return ticks
+
+
 def plain_log_ticks(axis: Axis) -> None:
-    """A log axis labelled at its decades and their 2s and 5s as plain numbers (0.2, 1, 5), its other ticks unlabelled."""
-    axis.set_major_locator(LogLocator(subs=(1, 2, 5)))
+    """A log axis labelled as plain numbers (0.2, 1, 5) at PlainLogLocator's ticks, its other ticks unlabelled."""
+    axis.set_major_locator(PlainLogLocator())
     axis.set_major_formatter(FuncFormatter(lambda value, _: f"{value:g}"))
     axis.set_minor_formatter(NullFormatter())
 
