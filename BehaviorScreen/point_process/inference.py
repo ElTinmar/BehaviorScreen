@@ -1,7 +1,7 @@
 """Fitting, uncertainty and model comparison, as methods of every PointProcess."""
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 from functools import partial
 import copy
 import json
@@ -203,6 +203,7 @@ def refit_replicates(
     desc: str = "Bootstrap",
     progress: bool = True,
     store: Optional[Path] = None,
+    statistics: Sequence[str] = (),
 ) -> Tuple[List[Any], List[str]]:
     """
     statistic(model, dataset) on n_boot datasets simulated from the fitted
@@ -212,14 +213,15 @@ def refit_replicates(
     values and the errors.
 
     store: a folder where each successful replicate is saved as it is done, and
-    reused by later calls with the same model parameters, data size, seed and kind:
+    reused by later calls with the same model parameters, data size, seed, kind and statistics (their names):
     an interrupted call resumes, a call with a larger n_boot only adds replicates
     (replicate i always has the same random seed), a smaller one uses the first.
     """
     model._require_fitted()
     seeds = np.random.SeedSequence(seed).spawn(n_boot)
     key = {"desc": desc, "seed": seed, "parametric": parametric, "refit": refit, "refit_n_starts": refit_n_starts,
-           "params": [float(p) for p in model.params_], "n_fish": template.num_fish, "n_events": len(template.event_times)}
+           "params": [float(p) for p in model.params_], "n_fish": template.num_fish, "n_events": len(template.event_times),
+           **({"statistics": list(statistics)} if statistics else {})}
     done = {} if store is None else {int(i): r for i, r in load_replicates(store, key).items() if int(i) < n_boot}
     todo = [i for i in range(n_boot) if i not in done]
     step_matrix = newton_step_matrix(model.estimate_hessian(template)) if todo and refit and refit_n_starts <= 1 else None

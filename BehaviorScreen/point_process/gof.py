@@ -29,8 +29,23 @@ PREDICTIVE = (
     "max_fish_total",
     "gap_q10",
     "gap_median",
+    "median_fish_fano",
 )
 CHECKS = DISCREPANCIES + PREDICTIVE
+FANO_POSITIONS = (np.arange(50) + 0.5) / 50  # where the fish's sorted Fano factors are compared, whatever their number
+
+
+def fish_fano_factors(dataset: PointProcessDataset, min_trials: int = 3) -> np.ndarray:
+    """
+    Each fish's variance over mean of its events per trial, across its trials, sorted (fish with min_trials and an
+    event): 1 for a constant Poisson rate, above with trial-to-trial gain changes, below with refractory history.
+    """
+    counts, mask = dataset.event_counts_per_stream(), dataset.fish_trial_mask
+    n = mask.sum(axis=1)
+    mean = (counts * mask).sum(axis=1) / np.maximum(n, 1)
+    variance = ((counts - mean[:, None]) ** 2 * mask).sum(axis=1) / np.maximum(n - 1, 1)
+    kept = (n >= min_trials) & (mean > 0)
+    return np.sort(variance[kept] / mean[kept])
 
 
 def interval_frame(dataset: PointProcessDataset, taus: Dict[Tuple[int, int], List[Tuple[float, bool]]]) -> pd.DataFrame:
@@ -210,6 +225,7 @@ class GOFMixin:
         gap_counts = np.histogram(np.clip(gaps, gap_edges[0], gap_edges[-1]), bins=gap_edges)[0]
         stream_counts = dataset.stream_event_counts.astype(int)
         fish_totals = dataset.fish_total_counts.astype(int)
+        fanos = fish_fano_factors(dataset)
 
         return {
             "calibration_ks": float(np.max(np.abs(discrepancy))) if valid.any() else np.nan,
@@ -223,6 +239,8 @@ class GOFMixin:
             "max_fish_total": float(np.max(fish_totals)),
             "gap_q10": float(np.percentile(gaps, 10)) if len(gaps) else np.nan,
             "gap_median": float(np.median(gaps)) if len(gaps) else np.nan,
+            "median_fish_fano": float(np.median(fanos)) if len(fanos) else np.nan,
+            "fish_fano": np.quantile(fanos, FANO_POSITIONS) if len(fanos) else np.full(len(FANO_POSITIONS), np.nan),
             "n_exact": int(np.sum(~censored)),
             "n_censored": int(np.sum(censored)),
             "has_censoring": bool(censored.any()),
@@ -293,7 +311,7 @@ class GOFMixin:
         observed = statistic(self, dataset)
         replicates, errors = refit_replicates(
             self, dataset, partial(replicate_statistics, statistic), n_boot, seed, refit_n_starts=refit_n_starts, n_jobs=n_jobs,
-            desc="Parametric GOF bootstrap", store=store,
+            desc="Parametric GOF bootstrap", store=store, statistics=CHECKS,
         )
         if not replicates:
             raise RuntimeError(f"All parametric GOF bootstrap replicates failed. Example errors: {errors[:5]}")

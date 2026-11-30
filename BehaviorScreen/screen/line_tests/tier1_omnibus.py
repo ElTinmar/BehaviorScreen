@@ -21,7 +21,8 @@ import pandas as pd
 from tqdm import tqdm
 import matplotlib.pyplot as plt
 from matplotlib.colors import LinearSegmentedColormap
-from matplotlib.ticker import MaxNLocator
+from matplotlib.axis import Axis
+from matplotlib.ticker import FuncFormatter, LogLocator, MaxNLocator, NullFormatter
 from scipy.cluster.hierarchy import dendrogram as tree_layout, leaves_list, linkage
 
 from BehaviorScreen.point_process.point_process import PointProcess
@@ -29,6 +30,7 @@ from BehaviorScreen.point_process.dataset import PointProcessDataset
 from BehaviorScreen.point_process.inference import newton_step_matrix, refit_from_fit
 from BehaviorScreen.point_process.parallel import parallel_map, report_failures
 from BehaviorScreen.point_process.io import save_fig, slugify
+from BehaviorScreen.point_process.gof import fish_fano_factors
 from BehaviorScreen.point_process.side_diagnostics import plot_time_and_trial_calibration
 from BehaviorScreen.point_process.sided_process import CONTRA, IPSI, SIDE_NAMES, sided_base
 
@@ -974,13 +976,19 @@ def cell_summary(row: pd.Series, params: pd.DataFrame, posthoc: pd.DataFrame) ->
     return "    ·    ".join([test, *parts]) + ("    (* post hoc, adjusted p < 0.05)" if marked else "")
 
 
+def at_ranks(values: np.ndarray, n: int) -> np.ndarray:
+    """A simulated sample's quantiles at n evenly spaced positions: beside n sorted observed values, whatever its size."""
+    return np.quantile(values, (np.arange(n) + 0.5) / max(n, 1)) if len(values) else np.full(n, np.nan)
+
+
 def predictive(model: PointProcess, dataset: PointProcessDataset, bins: Tuple[int, int], edges: Optional[np.ndarray] = None,
                sides: Sequence[Optional[int]] = (None,)) -> Dict:
     """
     The model's predictive 95% ranges on dataset's design (its fish, trials and hours), from PREDICTIVE_SIMS simulated
     datasets, of what the grids show of the events it describes: per side (None: all events) the time and trial marginals;
     each fish's events per trial, sorted; the share of trials in each count bin (bins: count_bins); with edges
-    (interval_edges), the share of events in each interval bin.
+    (interval_edges, rate behaviors), the share of events in each interval bin and each fish's Fano factor across its
+    trials, at the observed fish's sorted positions.
     """
     rng = np.random.default_rng(0)
     sims = [model.described(model.simulate_dataset(dataset, rng)) for _ in range(PREDICTIVE_SIMS)]
@@ -988,14 +996,23 @@ def predictive(model: PointProcess, dataset: PointProcessDataset, bins: Tuple[in
     result = {"bins": bins, "fish": band([np.sort(fish_rates(s)) for s in sims]), "counts": band([count_shares(s, *bins) for s in sims])}
     if edges is not None:
         result["edges"], result["intervals"] = edges, band([interval_shares(s, edges) for s in sims])
+        n = len(fish_fano_factors(dataset))
+        result["fano"] = band([at_ranks(f, n) for f in map(fish_fano_factors, sims)])
     if sided_base(model) is not None:
-        observed = ipsi_fractions(model.described(dataset))
-        positions = (np.arange(len(observed)) + 0.5) / max(len(observed), 1)
-        result["ipsi"] = band([np.quantile(f, positions) if len(f) else np.full(len(positions), np.nan) for f in map(ipsi_fractions, sims)])
+        n = len(ipsi_fractions(model.described(dataset)))
+        result["ipsi"] = band([at_ranks(f, n) for f in map(ipsi_fractions, sims)])
     for side in sides:
         marginals = [_weighted_marginals((s if side is None else s.select(laterality=side)).time_trial_histogram_hz, dataset) for s in sims]
         result[side] = {"time": band([m[0] for m in marginals]), "trial": band([m[1] for m in marginals])}
     return result
+
+
+def shared_range(axes: List[plt.Axes]) -> None:
+    """The arms' log-scaled panels on one y range."""
+    if axes:
+        limits = np.array([ax.get_ylim() for ax in axes])
+        for ax in axes:
+            ax.set_ylim(limits[:, 0].min(), limits[:, 1].max())
 
 
 def same_top(axes: List[plt.Axes]) -> None:
@@ -1022,6 +1039,25 @@ def plot_count_checks(ax_fish: plt.Axes, ax_counts: plt.Axes, dataset: PointProc
     ax_counts.set(xlabel=f"{what} in a trial", ylabel="share of trials", ylim=(0, 1), xlim=(-0.6, x[-1] + 0.6))
 
 
+def plain_log_ticks(axis: Axis) -> None:
+    """A log axis labelled at its decades and their 2s and 5s as plain numbers (0.2, 1, 5), its other ticks unlabelled."""
+    axis.set_major_locator(LogLocator(subs=(1, 2, 5)))
+    axis.set_major_formatter(FuncFormatter(lambda value, _: f"{value:g}"))
+    axis.set_minor_formatter(NullFormatter())
+
+
+def plot_fano_check(ax: plt.Axes, dataset: PointProcessDataset, pred: Dict) -> None:
+    """Each fish's Fano factor across its trials (fish_fano_factors), sorted, in the model's predictive range."""
+    fanos = fish_fano_factors(dataset)
+    ranks = np.arange(1, len(fanos) + 1)
+    ax.axhline(1.0, color="0.6", lw=0.8, ls=":", zorder=0)
+    ax.fill_between(ranks, *pred["fano"], color="crimson", alpha=0.15, lw=0)
+    ax.plot(ranks, fanos, "o", color="black", ms=3)
+    ax.set(yscale="log", xlabel="fish, sorted", ylabel="Fano factor")
+    ax.xaxis.set_major_locator(MaxNLocator(integer=True))
+    plain_log_ticks(ax.yaxis)
+
+
 def plot_interval_check(ax: plt.Axes, dataset: PointProcessDataset, model: PointProcess, pred: Dict) -> None:
     """The share of events at each time since the fish's previous bout (log axis), in the model's predictive range: where history acts."""
     edges = pred["edges"]
@@ -1029,6 +1065,7 @@ def plot_interval_check(ax: plt.Axes, dataset: PointProcessDataset, model: Point
     ax.fill_between(centers, *pred["intervals"], color="crimson", alpha=0.15, lw=0, label="model, 95% range")
     ax.plot(centers, interval_shares(dataset, edges), "o", color="black", ms=3, label="observed")
     ax.set(xscale="log", xlabel="time since the previous bout (s)", ylabel="share of events", ylim=(0, None))
+    plain_log_ticks(ax.xaxis)
 
 
 GRID_FONTS = (7, 9, 13)  # the grids' three sizes: ticks, legends and the summary line; labels and titles; the main title
@@ -1071,6 +1108,7 @@ def plot_arm_surface_grid_with_marginals(
                           left=0.07, right=0.86, top=0.92, bottom=0.05)
     fish_axes: List[plt.Axes] = []
     interval_axes: List[plt.Axes] = []
+    fano_axes: List[plt.Axes] = []
     for block, (label, (ds, m)) in enumerate(arms.items()):
         row, (t_edges, emp, model), pred = 3 * block, shown[label], preds[label][None]
         (tm_emp, trm_emp), (tm_model, trm_model) = marginals[label]
@@ -1102,14 +1140,17 @@ def plot_arm_surface_grid_with_marginals(
         ax_trial.plot(trm_model, trials, color="crimson", ls="--", lw=1.3)
         ax_trial.set(xlim=(0, trial_max * 1.05), ylim=(-0.5, ds.num_trials - 0.5), xlabel=f"{rate_label(m)},\nmean over the trial")
         plt.setp(ax_trial.get_yticklabels(), visible=False)
-        checks = gs[row + 2, :].subgridspec(1, 3, wspace=0.3)
+        checks = gs[row + 2, :].subgridspec(1, 2 if gaps is None else 4, wspace=0.45)
         fish_axes.append(fig.add_subplot(checks[0]))
         plot_count_checks(fish_axes[-1], fig.add_subplot(checks[1]), ds, m, preds[label])
         if gaps is not None:
-            interval_axes.append(fig.add_subplot(checks[2]))
+            fano_axes.append(fig.add_subplot(checks[2]))
+            plot_fano_check(fano_axes[-1], ds, preds[label])
+            interval_axes.append(fig.add_subplot(checks[3]))
             plot_interval_check(interval_axes[-1], ds, m, preds[label])
     same_top(fish_axes)
     same_top(interval_axes)
+    shared_range(fano_axes)
     fig.colorbar(mesh, cax=fig.add_axes([0.89, 0.4, 0.02, 0.4])).set_label(rate_label(m_ref))
     uniform_fonts(fig)
     fig.suptitle(title, fontsize=GRID_FONTS[2], fontweight="bold", y=0.975)
@@ -1146,6 +1187,7 @@ def plot_sided_arm_surface_grid(
                           wspace=0.2, hspace=0.5, left=0.05, right=0.9, top=0.94, bottom=0.04)
     fish_axes: List[plt.Axes] = []
     interval_axes: List[plt.Axes] = []
+    fano_axes: List[plt.Axes] = []
     for block, (arm, (ds, m)) in enumerate(arms.items()):
         row = 4 * block
         ax_trial = fig.add_subplot(gs[row + 1, 4])
@@ -1183,14 +1225,18 @@ def plot_sided_arm_surface_grid(
         ax_by_trial = fig.add_subplot(gs[row + 2, 2:4])
         plot_time_and_trial_calibration(fig.add_subplot(gs[row + 2, 0:2]), ax_by_trial, ds, m)
         ax_by_trial.xaxis.set_major_locator(MaxNLocator(integer=True))
-        fish_axes.append(fig.add_subplot(gs[row + 3, 0]))
-        plot_count_checks(fish_axes[-1], fig.add_subplot(gs[row + 3, 1]), ds, m, preds[arm])
+        checks = gs[row + 3, :].subgridspec(1, 3 if gaps is None else 5, wspace=0.3)
+        fish_axes.append(fig.add_subplot(checks[0]))
+        plot_count_checks(fish_axes[-1], fig.add_subplot(checks[1]), ds, m, preds[arm])
         if gaps is not None:
-            interval_axes.append(fig.add_subplot(gs[row + 3, 2]))
+            fano_axes.append(fig.add_subplot(checks[2]))
+            plot_fano_check(fano_axes[-1], ds, preds[arm])
+            interval_axes.append(fig.add_subplot(checks[3]))
             plot_interval_check(interval_axes[-1], ds, m, preds[arm])
-        plot_side_check(fig.add_subplot(gs[row + 3, 3:5]), ds, m, preds[arm])
+        plot_side_check(fig.add_subplot(checks[-1]), ds, m, preds[arm])
     same_top(fish_axes)
     same_top(interval_axes)
+    shared_range(fano_axes)
     fig.colorbar(mesh, cax=fig.add_axes([0.92, 0.4, 0.012, 0.3])).set_label(rate_label(m_ref))
     uniform_fonts(fig)
     fig.suptitle(title, fontsize=GRID_FONTS[2], fontweight="bold", y=0.985)

@@ -64,3 +64,13 @@ def test_intervals_run_from_the_previous_bout_of_any_kind() -> None:
     assert intervals.min() >= 0.075 and len(intervals) <= len(data.event_times)  # the fixture's refractory gap, measured from any bout
     edges = interval_edges(data)
     assert edges[0] < intervals.min() and np.isclose(interval_shares(data, edges).sum(), 1)
+
+
+def test_a_fish_fano_factor_is_its_count_variance_over_mean_across_trials() -> None:
+    from BehaviorScreen.point_process.gof import fish_fano_factors
+    from BehaviorScreen.point_process.tests.conftest import make_scaffold_dataset
+    from dataclasses import replace
+    scaffold = make_scaffold_dataset(3, 4, 6.0)  # fish 0: 0, 2, 0, 2 events; fish 1: 1 each trial; fish 2: none
+    trials, fish = np.array([1, 1, 3, 3, 0, 1, 2, 3]), np.array([0, 0, 0, 0, 1, 1, 1, 1])
+    data = replace(scaffold, event_times=np.linspace(0.1, 5, 8), event_trials_idx=trials, event_fish_idx=fish)
+    assert np.allclose(fish_fano_factors(data), [0.0, 4 / 3])

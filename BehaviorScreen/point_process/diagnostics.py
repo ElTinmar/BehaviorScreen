@@ -14,6 +14,7 @@ from matplotlib.ticker import MaxNLocator
 from mpl_toolkits.axes_grid1 import make_axes_locatable
 
 from .dataset import PointProcessDataset
+from .gof import FANO_POSITIONS
 from .inference import correlation_from_covariance
 
 if TYPE_CHECKING:
@@ -37,6 +38,7 @@ CHECK_LABELS = {
     "max_fish_total": "Max events / fish",
     "gap_q10": "Gap, 10th pct (s)",
     "gap_median": "Gap, median (s)",
+    "median_fish_fano": "Median within-fish Fano",
 }
 
 
@@ -206,6 +208,19 @@ class DiagnosticsMixin:
                      f"max {_p_value(gof, 'max_fish_total')}")
         _style(ax, "Simulated (bootstrap median order statistic)", "Observed")
 
+    def plot_panel_fish_fano(self, gof: Dict[str, Any], ax: plt.Axes) -> None:
+        """Each fish's Fano factor across its trials, sorted, against replicates at the same positions."""
+        positions = 100 * FANO_POSITIONS
+        if gof["replicates"]:
+            lower, _, upper = _percentiles([rep["fish_fano"] for rep in gof["replicates"]], gof["ci"])
+            ax.fill_between(positions, lower, upper, color=BAND, alpha=0.35, lw=0, label=f"Bootstrap {gof['ci']:.0f}% band")
+        ax.plot(positions, gof["observed"]["fish_fano"], "o", color=OBSERVED, ms=3, label="Observed")
+        ax.axhline(1.0, color=INK, ls=":", lw=1)
+        ax.set_yscale("log")
+        ax.legend(loc="upper left", fontsize=8, frameon=False)
+        ax.set_title(f"Variance across a fish's trials\nmedian Fano {_p_value(gof, 'median_fish_fano')}")
+        _style(ax, "Fish, sorted (percentile)", "Fano factor of events per trial")
+
     def plot_panel_checks(self, gof: Dict[str, Any], ax: plt.Axes) -> None:
         """Observed value, bootstrap interval and p-value of every check, and the omnibus p-value."""
         ax.axis("off")
@@ -303,6 +318,7 @@ class DiagnosticsMixin:
               for name in side_residuals],
             lambda ax: self.plot_panel_stream_counts(gof, ax),
             lambda ax: self.plot_panel_fish_totals(gof, ax),
+            *([] if self.is_survival else [lambda ax: self.plot_panel_fish_fano(gof, ax)]),
             lambda ax: self.plot_panel_parameter_correlation(correlation, ax),
         ]
 
