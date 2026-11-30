@@ -1,7 +1,8 @@
 """
 line_tests/tier1.html: the Tier 1 maps of every model variant merged (test-lines --combine) and of the model-free
-screen (--model-free), rewritten by both. Buttons (or ↑ and ↓) switch variant; clicking a cell shows its
-line's arm surface grid for that behavior in that variant (← map or Escape: back); the wheel zooms, dragging pans.
+screen (--model-free), rewritten by both. Clicking a cell shows its line's arm surface grid for that behavior
+(← map or Escape: back); buttons (or ↑ and ↓) switch variant, on a cell to its grid in that variant, zoomed alike so
+the same panel can be compared. The wheel zooms, dragging pans.
 It links to the maps and grids below it: the line_tests folder can be copied whole.
 """
 import html
@@ -93,16 +94,20 @@ function buttons(group, names, active, pick) {
     return b;
   }));
 }
-function show() {
+function pick(j) {
+  variant = (j + VARIANTS.length) % VARIANTS.length;
+  if (cell) cell = VARIANTS[variant].cells.find(c => c.line === cell.line && c.behavior === cell.behavior) || { ...cell, grid: null };
+  show(Boolean(cell));
+}
+function show(keepZoom = false) {
   if (!VARIANTS.length) { $("panel").innerHTML = `<div class="missing">no Tier 1 map yet: test-lines --combine</div>`; return; }
   variant = (variant + VARIANTS.length) % VARIANTS.length;
   shown = VARIANTS[variant];
-  buttons("variants", VARIANTS.map(w => w.name), variant, j => { [variant, cell] = [j, null]; show(); });
-  zoom.reset();
+  buttons("variants", VARIANTS.map(w => w.name), variant, pick);
   if (cell) {
     $("caption").innerHTML = `<button id="back">← map</button> ${cell.caption}`;
     $("back").onclick = () => { cell = null; show(); };
-    $("panel").innerHTML = cell.grid ? `<div class="view"><img src="${cell.grid}" alt=""></div>` : `<div class="missing">no arm surface grid for this cell</div>`;
+    $("panel").innerHTML = cell.grid ? `<div class="view"><img src="${cell.grid}" alt=""></div>` : `<div class="missing">no arm surface grid for this cell in ${shown.name}</div>`;
   } else {
     const pct = f => `${(100 * f).toFixed(3)}%`;
     $("caption").innerHTML = `<span class="muted">click a cell for its arm surface grid</span>`;
@@ -111,6 +116,7 @@ function show() {
       `</div></div>`;
     $("panel").querySelector("img").onload = fitCells;
   }
+  keepZoom ? zoom.place() : zoom.reset();
   history.replaceState(null, "", "#" + encodeURIComponent(shown.name));
 }
 function fitCells() {
@@ -128,7 +134,7 @@ $("panel").addEventListener("click", e => {
 });
 document.addEventListener("keydown", e => {
   if (e.key === "Escape") { if (cell) { cell = null; show(); } else zoom.reset(); }
-  if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); [variant, cell] = [variant + (e.key === "ArrowUp" ? -1 : 1), null]; show(); }
+  if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); pick(variant + (e.key === "ArrowUp" ? -1 : 1)); }
 });
 variant = Math.max(0, VARIANTS.findIndex(v => v.name === decodeURIComponent(location.hash.slice(1))));
 show();
