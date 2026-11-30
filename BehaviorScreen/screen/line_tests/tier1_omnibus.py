@@ -1014,7 +1014,7 @@ def plot_count_checks(ax_fish: plt.Axes, ax_counts: plt.Axes, dataset: PointProc
     ax_fish.plot(ranks, fish, "o", color="black", ms=3, label="observed")
     ax_fish.set(xlabel="fish, sorted", ylabel=f"{what} per trial", ylim=(0, None))
     ax_fish.xaxis.set_major_locator(MaxNLocator(integer=True))
-    ax_fish.legend(frameon=False, loc="lower right")
+    ax_fish.legend(frameon=False, loc="lower left", bbox_to_anchor=(0, 1), ncol=2, borderaxespad=0.2)
     x = np.arange(pred["bins"][1] + 1)
     ax_counts.vlines(x, *pred["counts"], color="crimson", alpha=0.35, lw=8)
     ax_counts.plot(x, count_shares(events, *pred["bins"]), "o", color="black", ms=4)
