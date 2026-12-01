@@ -97,6 +97,7 @@ def run_fit_task(
     A reused rung is checked and plotted again only if its folder is incomplete or
     its dashboard has fewer replicates than asked for (replicates are saved as they
     are done: an interrupted check resumes, a larger number only adds replicates).
+    A refitted rung's dashboard of an earlier fit is removed first: if its check fails, the folder stays incomplete.
     """
     print(f"\n=== Fitting {exp_name} ===")
     model_dir = output_root / exp_name / "models"
@@ -116,10 +117,12 @@ def run_fit_task(
         return False
 
     def on_fitted(index: int, model: PointProcess) -> None:
+        out_dir = model_dir / rung_folder(index, model)
         if model.name not in reused:
             records[model.name] = fit_record(model)
             save_fit_records(records, model_dir)
-        out_dir = model_dir / rung_folder(index, model)
+            for stale in ("diagnose.png", "parametric_gof_summary.csv", "parametric_gof_replicates.csv"):
+                (out_dir / stale).unlink(missing_ok=True)
         complete = all((out_dir / f).exists() for f in ("diagnose.png", "parametric_gof_summary.csv"))
         if model.name not in reused or not complete or replicates.new or gof_replicates_done(out_dir) < replicates.gof:
             plot_rung(index, model, dataset, model_dir, n_jobs, replicates)
