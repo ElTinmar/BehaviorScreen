@@ -444,6 +444,12 @@ class SideView:
     def _both_sides(self, dataset: PointProcessDataset) -> PointProcessDataset:
         return dataset if self.template is None else self.template
 
+    def described(self, dataset: PointProcessDataset) -> PointProcessDataset:
+        """This side's events the model describes: for escapes, the first ones of either side that fell on this side."""
+        if not self.model.is_survival:
+            return dataset
+        return replace(self._both_sides(dataset).first_events().select(laterality=self.side), laterality=dataset.laterality)
+
     def compute_expected_rate(self, dataset: PointProcessDataset) -> np.ndarray:
         return self.model.compute_expected_rate(self._both_sides(dataset), side=self.side)
 
