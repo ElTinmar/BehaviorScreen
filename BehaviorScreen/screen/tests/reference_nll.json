@@ -243,6 +243,10 @@
   "initial": 13009.827576692769,
   "moved": 13913.773112602776
  },
+ "GammaSideMixedEffects+Trial+Hour[SidedRenewal[PhototaxisDip | Phototaxis Contra \u03bb(t, m), history: WeibullRecovery, events: StimulusBurst(k=1)]]": {
+  "initial": 12778.323357516158,
+  "moved": 13478.145000695562
+ },
  "GammaSideMixedEffects+Trial+Hour[SidedRenewal[PhototaxisDipExGaussianPeak | Phototaxis Contra \u03bb(t, m), history: WeibullRecovery, events: StimulusBurst(k=1)]]": {
   "initial": 12791.399741368794,
   "moved": 13483.400812110147

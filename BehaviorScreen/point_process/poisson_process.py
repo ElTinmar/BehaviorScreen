@@ -427,6 +427,26 @@ class RateKernelFactory:
         )
 
     @staticmethod
+    def phototaxis_dip() -> RateKernel:
+        """
+        lambda(t,m) = B*exp(alpha_B*m)*(1 - f_dip*exp(-t/tau_dip)): phototaxis_dip_exgaussian_peak without its peak, for
+        a renewal process whose onset transient comes from the fish's bouts falling into step with the light.
+        """
+
+        def _func(t: np.ndarray, trial: np.ndarray, params: List[float]) -> np.ndarray:
+            B, f_dip, tau_dip, alpha_B = params
+            return B * xp.exp(alpha_B * trial) * (1.0 - f_dip * xp.exp(-t / tau_dip))
+
+        return RateKernel(
+            name="PhototaxisDip",
+            func=_func,
+            param_names=["B", "f_dip", "tau_dip", "alpha_B"],
+            initial_guesses=[0.3, 0.5, 1.0, 0.0],
+            bounds=[(1e-4, 20.0), (0.0, 1.0), (0.05, 20.0), (-2.0, 2.0)],
+            latex_formula=r"$\lambda(t, m) = B e^{\alpha_B m}\left(1 - f_{\text{dip}} e^{-t/\tau_{\text{dip}}}\right)$",
+        )
+
+    @staticmethod
     def phototaxis_dip_exgaussian_peak(
         tau_dip_init: float = 1.0,
         tau_dip_bounds: Tuple[float, float] = (0.05, 20.0),
