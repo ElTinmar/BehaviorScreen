@@ -345,7 +345,7 @@ class RateKernelFactory:
             constants=(f_dip_upper,),
             param_names=["B", "z0_dip", "tau_dip", "alpha_B", "alpha_dip"],
             initial_guesses=[0.4, float(logit_bounded(0.5, f_dip_upper)), 0.5, 0.0, 0.0],
-            bounds=[(0.01, 10.0), z0_dip_bounds, tau_dip_bounds, (-0.5, 0.5), alpha_dip_bounds],
+            bounds=[(0.01, 10.0), z0_dip_bounds, tau_dip_bounds, (-2.0, 2.0), alpha_dip_bounds],
             latex_formula=(
                 r"$\lambda(t, m) = B e^{\alpha_B m}\left(1 - \frac{" + f"{f_dip_upper}"
                 r"}{1+e^{-(z_{0,\text{dip}}+\alpha_{\text{dip}} m)}}\, e^{-t/\tau_{\text{dip}}}\right)$"
@@ -355,13 +355,13 @@ class RateKernelFactory:
     @staticmethod
     def omr_lateral(f_dip_upper: float = 0.95) -> RateKernel:
         return RateKernelFactory._recovering_dip(
-            "OMR lateral λ(t, m)", f_dip_upper, (-15.0, 15.0), (0.01, 5.0), (-0.5, 0.5)
+            "OMR lateral λ(t, m)", f_dip_upper, (-15.0, 15.0), (0.01, 5.0), (-2.0, 2.0)
         )
 
     @staticmethod
     def phototaxis_contra(f_dip_upper: float = 0.95) -> RateKernel:
         return RateKernelFactory._recovering_dip(
-            "Phototaxis Contra λ(t, m)", f_dip_upper, (-15.0, 15.0), (0.01, 5.0), (-0.5, 0.5)
+            "Phototaxis Contra λ(t, m)", f_dip_upper, (-15.0, 15.0), (0.01, 5.0), (-2.0, 2.0)
         )
 
 
