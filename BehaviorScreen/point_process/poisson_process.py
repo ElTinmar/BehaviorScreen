@@ -225,7 +225,7 @@ def saturating_trials(kernel: RateKernel) -> RateKernel:
         param_names=[*kernel.param_names, "tau_m"],
         initial_guesses=[*kernel.initial_guesses, 10.0],
         bounds=[*kernel.bounds, (1.0, 1000.0)],
-        latex_formula=f"{kernel.latex_formula}, $m \\to \\tau_m(1 - e^{{-m/\\tau_m}})$",
+        latex_formula=f"${kernel.latex_formula.strip('$')},\\ m \\to \\tau_m(1 - e^{{-m/\\tau_m}})$",
         integral_func=None if kernel.integral_func is None else (
             lambda a, b, trial, params: kernel.integral_func(a, b, levelled(trial, params[-1]), params[:-1])),
     )
