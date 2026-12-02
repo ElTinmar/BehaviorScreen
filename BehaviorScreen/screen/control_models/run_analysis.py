@@ -86,7 +86,7 @@ def parse_args() -> argparse.Namespace:
         help="fit mode: 'missing' (default) fits the rungs without a saved fit or whose saved NLL no longer reproduces; "
              "'all' every rung; rung numbers (e.g. 5 6) those and the missing ones.",
     )
-    parser.add_argument("--gof-replicates", type=int, default=300, help="Simulate-and-refit replicates of each rung's goodness of fit.")
+    parser.add_argument("--gof-replicates", type=int, default=100, help="Simulate-and-refit replicates of each rung's goodness of fit.")
     parser.add_argument("--bootstrap-replicates", type=int, default=200, help="Fish-bootstrap replicates of the best model.")
     parser.add_argument("--new-replicates", action="store_true", help="Discard the saved replicates instead of reusing them.")
     parser.add_argument("--n-jobs", type=int, default=-1, help="Worker processes for fits and bootstraps (-1: all cores).")

@@ -52,7 +52,7 @@ DATASET_PLOTS = [
 @dataclass(frozen=True)
 class Replicates:
     """Simulate-and-refit replicates of each rung's goodness of fit, fish-bootstrap replicates of the best; new: discard the saved ones."""
-    gof: int = 300
+    gof: int = 100
     bootstrap: int = 200
     new: bool = False
 
