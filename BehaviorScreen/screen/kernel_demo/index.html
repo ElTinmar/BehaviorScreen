@@ -246,10 +246,16 @@ let experiment = null, model = null;
 function gainOf(gain, v) {  // {draw(u), pdf(x), quantile10/90 (approx.), mass at c}
   if (!gain) return null;
   if (gain.type === "gamma") return {r: v.r_dispersion, pi: 0, c: 0, mu: 1};
+  if (gain.type === "lognormal") return {sigma: v.sigma_fish, pi: 0, c: 0};
   const pi = sigmoid(v.z_pi_nonresponder), c = gain.fit_c ? sigmoid(v.z_c_nonresponder, gain.c_upper) : gain.c;
   return {r: v.r_dispersion, pi, c, mu: (1 - pi * c) / (1 - pi)};
 }
-function drawGain(g, u) { return u() < g.pi ? g.c : gammaDraw(u, g.r, g.r / g.mu); }
+function drawGain(g, u) {
+  if (g.sigma !== undefined) return Math.exp(g.sigma * normal(u) - g.sigma * g.sigma / 2);
+  return u() < g.pi ? g.c : gammaDraw(u, g.r, g.r / g.mu);
+}
+const gainPdf = (g, x) => g.sigma === undefined ? (1 - g.pi) * gammaPdf(x, g.r, g.r / g.mu)
+  : x <= 0 ? 0 : Math.exp(-((Math.log(x) + g.sigma * g.sigma / 2) ** 2) / (2 * g.sigma * g.sigma)) / (x * g.sigma * Math.sqrt(2 * Math.PI));
 function gainQuantiles(g) {  // 10th and 90th percentiles of the fish gain, by simulation
   const u = rng(7), draws = Array.from({length: 4000}, () => drawGain(g, u)).sort((a, b) => a - b);
   return [draws[400], draws[3600]];
@@ -303,7 +309,8 @@ function render() {
 
   // 3. gains
   if (g) {
-    const xs = linspace(0.001, 3, 300), series = [{ys: xs.map(x => (1 - g.pi) * gammaPdf(x, g.r, g.r / g.mu)), color: "#7c3aed"}], items = [["#7c3aed", `fish gain g_f (r = ${g.r.toFixed(2)})`]];
+    const xs = linspace(0.001, 3, 300), series = [{ys: xs.map(x => gainPdf(g, x)), color: "#7c3aed"}],
+      items = [["#7c3aed", g.sigma === undefined ? `fish gain g_f (r = ${g.r.toFixed(2)})` : `fish gain g_f (σ = ${g.sigma.toFixed(2)})`]];
     if (gain.trial) { series.push({ys: xs.map(x => gammaPdf(x, v.r_trial, v.r_trial)), color: "#059669"}); items.push(["#059669", `trial gain h_fm (a = ${v.r_trial.toFixed(2)})`]); }
     plot(document.getElementById("c-gain"), xs, series, {xLabel: "gain", yLabel: "density"});
     document.getElementById("l-gain").innerHTML = legend(items) + (g.pi ? `<div class="legend">Plus non-responders: ${(100 * g.pi).toFixed(1)}% of fish with gain ${g.c.toFixed(3)}.</div>` : "");

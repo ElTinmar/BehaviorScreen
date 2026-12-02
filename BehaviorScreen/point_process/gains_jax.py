@@ -3,9 +3,10 @@ JAX versions of the gain integrals in frailty.py (same quadratures, so the same 
 Where a rule is centred adaptively (on a posterior mode, by an effective event count),
 its placement is not differentiated: the integral does not depend on it.
 """
-from typing import Tuple
+from typing import NamedTuple, Optional, Tuple
 
 import jax
+import jax.scipy.stats
 from jax.scipy.special import gammaln
 
 from .backend import jnp, segment_sum
@@ -129,7 +130,33 @@ def poisson_binomial(p: jnp.ndarray, stream: jnp.ndarray, position: jnp.ndarray,
     return jax.lax.scan(jax.checkpoint(add_block), pmf0, q.T.reshape(-1, POISSON_BINOMIAL_BLOCK, n_streams))[0]
 
 
-def _log_gain_mode(n: jnp.ndarray, S: jnp.ndarray, mask: jnp.ndarray, r: jnp.ndarray, a: jnp.ndarray, mode: jnp.ndarray,
+class GainPrior(NamedTuple):
+    """
+    The fish gain's prior in v = log g: 'gamma' (g ~ Gamma(theta, rate)) or 'lognormal' (v ~ N(-theta^2/2, theta^2));
+    point = (pi, c): that prior for a share 1 - pi of the fish only, the others at g = c (a zero-inflated gain).
+    """
+
+    kind: str
+    theta: jnp.ndarray
+    rate: Optional[jnp.ndarray] = None
+    point: Optional[Tuple[jnp.ndarray, jnp.ndarray]] = None
+
+    def log_density(self, v: jnp.ndarray) -> jnp.ndarray:
+        if self.kind == "lognormal":
+            return jax.scipy.stats.norm.logpdf(v, -self.theta**2 / 2, self.theta)
+        return self.theta * jnp.log(self.rate) - gammaln(self.theta) + self.theta * v - self.rate * jnp.exp(v)
+
+    def slopes(self, v: jnp.ndarray) -> Tuple[jnp.ndarray, jnp.ndarray]:
+        if self.kind == "lognormal":
+            return -(v + self.theta**2 / 2) / self.theta**2, jnp.full_like(v, -1 / self.theta**2)
+        e = self.rate * jnp.exp(v)
+        return self.theta - e, -e
+
+    def frozen(self) -> "GainPrior":
+        return GainPrior(self.kind, *jax.lax.stop_gradient((self.theta, self.rate)))
+
+
+def _log_gain_mode(n: jnp.ndarray, S: jnp.ndarray, mask: jnp.ndarray, prior: GainPrior, a: jnp.ndarray, mode: jnp.ndarray,
                    tol: float = 1e-10) -> Tuple[jnp.ndarray, jnp.ndarray]:
     """frailty._log_gain_mode: mode and curvature scale per fish of the nested integrand in v = log g (Newton)."""
     w, N = (n + a) * mask, (n * mask).sum(axis=1)
@@ -138,8 +165,9 @@ def _log_gain_mode(n: jnp.ndarray, S: jnp.ndarray, mask: jnp.ndarray, r: jnp.nda
         mode, _, _, i = state
         e = jnp.exp(mode)
         share = S * e[:, None] / (a + S * e[:, None])
-        hess = -r * e - (w * share * (1 - share)).sum(axis=1)
-        step = jnp.clip((r + N - r * e - (w * share).sum(axis=1)) / hess, -1.0, 1.0)
+        slope, curvature = prior.slopes(mode)
+        hess = curvature - (w * share * (1 - share)).sum(axis=1)
+        step = jnp.clip((slope + N - (w * share).sum(axis=1)) / hess, -1.0, 1.0)
         return mode - step, jnp.max(jnp.abs(step), initial=0.0), hess, i + 1
 
     mode, _, hess, _ = jax.lax.while_loop(lambda st: (st[1] >= tol) & (st[3] < 100), newton, (mode, jnp.inf, -jnp.ones_like(mode), 0))
@@ -148,7 +176,7 @@ def _log_gain_mode(n: jnp.ndarray, S: jnp.ndarray, mask: jnp.ndarray, r: jnp.nda
 
 def log_nested_drive_marginal(
     drive_rates: jnp.ndarray, burst_rates: jnp.ndarray, stream: jnp.ndarray, position: jnp.ndarray, max_events: int,
-    S: jnp.ndarray, mask: jnp.ndarray, r: jnp.ndarray, a: jnp.ndarray, nodes: jnp.ndarray, log_weights: jnp.ndarray,
+    S: jnp.ndarray, mask: jnp.ndarray, prior: GainPrior, a: jnp.ndarray, nodes: jnp.ndarray, log_weights: jnp.ndarray,
 ) -> jnp.ndarray:
     """frailty.log_nested_drive_marginal (Horner replaced by the same sum in log space): log of the nested integral per fish."""
     n_fish, n_trials = S.shape
@@ -156,26 +184,29 @@ def log_nested_drive_marginal(
     pmf = poisson_binomial(drive_rates / total, stream, position, S.size, max_events)
     k = jnp.arange(max_events + 1)
     log_coef = jnp.where(pmf > 0, jnp.log(jnp.where(pmf > 0, pmf, 1.0)), -jnp.inf) + gammaln(a + k) - gammaln(a)
-    d0, b0, S0, r0, a0 = (jax.lax.stop_gradient(x) for x in (drive_rates, burst_rates, S, r, a))
+    d0, b0, S0, a0 = (jax.lax.stop_gradient(x) for x in (drive_rates, burst_rates, S, a))
 
     def fixed_point(state: Tuple) -> Tuple:
         mode, _, _, i = state
         g_events = jnp.exp(mode)[stream // n_trials] * d0
         share = segment_sum(g_events / jnp.maximum(g_events + b0, 1e-300), stream, S.size).reshape(S.shape)
-        new_mode, sd = _log_gain_mode(share, S0, mask, r0, a0, mode)
+        new_mode, sd = _log_gain_mode(share, S0, mask, prior.frozen(), a0, mode)
         return new_mode, jnp.max(jnp.abs(new_mode - mode), initial=0.0), sd, i + 1
 
     start = (jnp.zeros(n_fish), jnp.inf, jnp.ones(n_fish), 0)
     mode, _, sd, _ = jax.lax.while_loop(lambda st: (st[1] >= 1e-10) & (st[3] < 100), fixed_point, start)
     v = mode[:, None] + sd[:, None] * nodes
+    log_measure = log_weights + nodes**2 / 2 + jnp.log(sd)[:, None] + 0.5 * jnp.log(2 * jnp.pi) + prior.log_density(v)
+    if prior.point is not None:
+        pi, c = prior.point
+        v = jnp.hstack([v, jnp.full((n_fish, 1), jnp.log(jnp.maximum(c, 1e-300)))])
+        log_measure = jnp.hstack([jnp.log(jnp.maximum(1 - pi, 1e-300)) + log_measure, jnp.full((n_fish, 1), jnp.log(jnp.maximum(pi, 1e-300)))])
     v_streams = jnp.repeat(v, n_trials, axis=0)
     log_c = jnp.log(a + jnp.exp(v_streams) * S.ravel()[:, None])
     log_x = v_streams - log_c
     log_poly = jax.scipy.special.logsumexp(log_coef[:, None, :] + k * log_x[:, :, None], axis=2)
     log_z = (a * jnp.log(a) + segment_sum(jnp.log(total), stream, S.size))[:, None] - a * log_c + log_poly
-    log_integrand = r * v - r * jnp.exp(v) + (mask.ravel()[:, None] * log_z).reshape(n_fish, n_trials, -1).sum(axis=1)
-    log_integral = jax.scipy.special.logsumexp(log_weights + log_integrand + nodes**2 / 2, axis=1) + jnp.log(sd) + 0.5 * jnp.log(2 * jnp.pi)
-    return log_integral + r * jnp.log(r) - gammaln(r)
+    return jax.scipy.special.logsumexp(log_measure + (mask.ravel()[:, None] * log_z).reshape(n_fish, n_trials, -1).sum(axis=1), axis=1)
 
 
 def log_gamma_marginal(N: jnp.ndarray, S: jnp.ndarray, shape: jnp.ndarray, rate: jnp.ndarray) -> jnp.ndarray:
@@ -191,13 +222,14 @@ def log_zero_inflated_marginal(N: jnp.ndarray, S: jnp.ndarray, pi: jnp.ndarray, 
                          jnp.log(jnp.maximum(1.0 - pi, 1e-300)) + log_gamma_marginal(N, S, shape, rate))
 
 
-def log_nested_gamma_marginal(n: jnp.ndarray, S: jnp.ndarray, mask: jnp.ndarray, r: jnp.ndarray, a: jnp.ndarray,
+def log_nested_gamma_marginal(n: jnp.ndarray, S: jnp.ndarray, mask: jnp.ndarray, prior: GainPrior, a: jnp.ndarray,
                               nodes: jnp.ndarray, log_weights: jnp.ndarray) -> jnp.ndarray:
-    """frailty.log_nested_gamma_marginal: per fish, a gain g ~ Gamma(r, r) and a trial gain h ~ Gamma(a, a) on the whole intensity."""
-    mode, sd = _log_gain_mode(*(jax.lax.stop_gradient(x) for x in (n, S, mask, r, a)), jnp.zeros(n.shape[0]))
+    """frailty.log_nested_gamma_marginal: per fish, a gain g ~ prior and a trial gain h ~ Gamma(a, a) on the whole intensity."""
+    n0, S0, mask0, a0 = (jax.lax.stop_gradient(x) for x in (n, S, mask, a))
+    mode, sd = _log_gain_mode(n0, S0, mask0, prior.frozen(), a0, jnp.zeros(n.shape[0]))
     v = mode[:, None] + sd[:, None] * nodes
     w, N = (n + a) * mask, (n * mask).sum(axis=1)
-    log_integrand = (r + N)[:, None] * v - r * jnp.exp(v) - jnp.einsum("ft,ftk->fk", w, jnp.log(a + S[:, :, None] * jnp.exp(v)[:, None, :]))
-    constant = r * jnp.log(r) - gammaln(r) + (mask * (a * jnp.log(a) - gammaln(a) + gammaln(n + a))).sum(axis=1)
+    log_integrand = N[:, None] * v + prior.log_density(v) - jnp.einsum("ft,ftk->fk", w, jnp.log(a + S[:, :, None] * jnp.exp(v)[:, None, :]))
+    constant = (mask * (a * jnp.log(a) - gammaln(a) + gammaln(n + a))).sum(axis=1)
     log_integral = jax.scipy.special.logsumexp(log_weights + log_integrand + nodes**2 / 2, axis=1) + jnp.log(sd) + 0.5 * jnp.log(2 * jnp.pi)
     return log_integral + constant

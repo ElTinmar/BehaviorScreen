@@ -327,6 +327,10 @@
   "initial": 12519.625881622753,
   "moved": 12522.697978788927
  },
+ "LognormalSideMixedEffects+Trial+Hour[SidedRenewal[Saturating PhototaxisDipExGaussianPeak | Saturating Phototaxis Contra \u03bb(t, m), history: WeibullRecovery, events: StimulusBurst(k=1)]]": {
+  "initial": 12811.10795028229,
+  "moved": 13400.465226239432
+ },
  "Poisson Exponential decay \u03bb(t)": {
   "initial": 8948.497917490258,
   "moved": 8801.813021260132
@@ -502,6 +506,10 @@
  "ZeroInflatedGammaMixedEffects[Renewal rate: Spontaneous \u03bb(t, m), history: WeibullRecovery, events: StimulusBurst(k=1)] (fit c)": {
   "initial": 9081.39958750988,
   "moved": 9655.249758300186
+ },
+ "ZeroInflatedGammaSideMixedEffects+Trial+Hour[SidedRenewal[Saturating PhototaxisDipExGaussianPeak | Saturating Phototaxis Contra \u03bb(t, m), history: WeibullRecovery, events: StimulusBurst(k=1)]] (fit c)": {
+  "initial": 12805.959496455773,
+  "moved": 13427.407278480618
  },
  "ZeroInflatedGammaSideMixedEffects[SidedRenewal[Homogeneous \u03bb | Homogeneous \u03bb, history: WeibullRecovery, events: StimulusBurst(k=1)]] (fit c)": {
   "initial": 13418.689587326578,

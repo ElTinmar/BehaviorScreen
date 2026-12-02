@@ -8,6 +8,7 @@ from BehaviorScreen.filters import FILTERS
 from BehaviorScreen.point_process.frailty import (
     GammaMixedEffectsProcess,
     SideFrailty,
+    LognormalFamily,
     ZeroInflatedFamily,
     ZeroInflatedGammaMixedEffectsProcess,
 )
@@ -434,7 +435,15 @@ def get_model_config() -> Dict[str, dict]:
             + [side_gamma(sided_renewal(RateKernelFactory.phototaxis_dip(), RateKernelFactory.phototaxis_contra()), trial_gain=True, time_of_day=True)]
             # trends across trials that level off, as the trial marginal does after about 10 trials
             + [side_gamma(sided_renewal(saturating_trials(RateKernelFactory.phototaxis_dip_exgaussian_peak()),
-                                        saturating_trials(RateKernelFactory.phototaxis_contra())), trial_gain=True, time_of_day=True)],
+                                        saturating_trials(RateKernelFactory.phototaxis_contra())), trial_gain=True, time_of_day=True)]
+            # a lighter-tailed fish gain than the Gamma, whose simulated fish are too active and too spread
+            + [side_gamma(sided_renewal(saturating_trials(RateKernelFactory.phototaxis_dip_exgaussian_peak()),
+                                        saturating_trials(RateKernelFactory.phototaxis_contra())),
+                          gains=LognormalFamily(), trial_gain=True, time_of_day=True)]
+            # a share of fish at a low gain c, a Gamma around the rest: more quiet fish and fewer extremes than one Gamma
+            + [side_gamma(sided_renewal(saturating_trials(RateKernelFactory.phototaxis_dip_exgaussian_peak()),
+                                        saturating_trials(RateKernelFactory.phototaxis_contra())),
+                          gains=ZeroInflatedFamily(fit_c=True, c_init=0.1), trial_gain=True, time_of_day=True)],
         ),
         "omr_lateral": experiment(
             dataset(LATERAL_TURNS, [IPSI, CONTRA], 9.0, epoch_name=gratings),

@@ -24,7 +24,7 @@ from BehaviorScreen.screen.control_models.run_analysis import add_data_arguments
 from BehaviorScreen.screen.control_models.tasks import load_fit_records
 from BehaviorScreen.point_process.dataset import PointProcessDataset
 from BehaviorScreen.screen.loader import BehavioralDataLoader
-from BehaviorScreen.point_process.frailty import Frailty, SideFrailty, ZeroInflatedFamily
+from BehaviorScreen.point_process.frailty import Frailty, LognormalFamily, SideFrailty, ZeroInflatedFamily
 from BehaviorScreen.point_process.lag_kernel import LagKernel
 from BehaviorScreen.point_process.point_process import PointProcess
 from BehaviorScreen.point_process.poisson_process import PoissonProcess, RateKernel
@@ -68,6 +68,7 @@ PARAMETERS = {
     "A_burst": ("× drive", "burst after a selected bout: extra rate at its peak, as a multiple of the stimulus-driven rate"),
     "burst_peak_lag": ("s", "time from a selected bout to the burst's peak"),
     "r_dispersion": ("shape", "fish gains Γ(r, r): CV 1/√r across fish; larger: fish more alike"),
+    "sigma_fish": ("log", "fish gains: log g_f ~ N(−σ²/2, σ²), mean 1; CV √(e^σ² − 1)"),
     "r_trial": ("shape", "trial gains Γ(a, a): CV 1/√a across a fish's trials; larger: trials more alike"),
     "s_side": ("log-odds", "SD across fish of the side preference u_f"),
     "beta_hour": ("1/h", "fish gain mean e^{β (t_f − 13.5 h)}, t_f: the time the fish's recording started; not simulated here (every fish at 13:30)"),
@@ -133,7 +134,7 @@ def structure(model: PointProcess, values: Dict[str, float], t_end: float) -> di
     if isinstance(model, Frailty):
         gains = model.gains
         gain = {"type": "zero_inflated", "fit_c": gains.fit_c, "c": gains.c_init, "c_upper": gains.c_upper} \
-            if isinstance(gains, ZeroInflatedFamily) else {"type": "gamma"}
+            if isinstance(gains, ZeroInflatedFamily) else {"type": "lognormal" if isinstance(gains, LognormalFamily) else "gamma"}
         return {"kind": "gain", "gain": gain, "trial": model.trial_gain, "side": isinstance(model, SideFrailty),
                 "base": structure(model.base_process, values, t_end)}
     if isinstance(model, SidedRenewalProcess):
