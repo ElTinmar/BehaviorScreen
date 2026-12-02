@@ -61,6 +61,7 @@ PARAMETERS = {
     "alpha_ripple": (PER_TRIAL, "change per trial of the ripple depth logit"),
     "alpha_dip": (PER_TRIAL, "change per trial of the dip depth logit"),
     "alpha": (PER_TRIAL, "change per trial of the escape bump (× e^α per trial; < 0: habituation)"),
+    "tau_m": ("trials", "trends across trials level off after about τ_m trials: m → τ_m(1 − e^(−m/τ_m)) in every e^(α m)"),
     "D": ("ratio", "direction: ipsi / contra rate ratio; 1 no preference, P_ipsi = D/(1+D) at baseline"),
     "tau_refractory": ("s", "recovery after any bout: rate × (1 − e^(−(Δt/τ_r)^k))"),
     "k_refractory": ("shape", "sharpness of the recovery: 1 exponential, larger: more regular intervals between bouts"),
@@ -100,9 +101,14 @@ def describe(name: str, kernel_kind: str, exgauss: bool) -> Tuple[str, str]:
 
 
 def constants(kernel: LagKernel) -> Dict[str, Any]:
-    """The kernel function's fixed settings (closure numbers and name mappings), e.g. a dip's upper bound."""
-    cells = zip(kernel.func.__code__.co_freevars, kernel.func.__closure__ or ())
-    return {n: c.cell_contents for n, c in cells if isinstance(c.cell_contents, (int, float, dict)) and not isinstance(c.cell_contents, bool)}
+    """
+    The kernel function's fixed settings (closure numbers and name mappings), e.g. a dip's upper bound, and those of a
+    kernel it wraps.
+    """
+    cells = [c.cell_contents for c in kernel.func.__closure__ or ()]
+    wrapped = [constants(c) for c in cells if isinstance(c, RateKernel)]
+    own = {n: c for n, c in zip(kernel.func.__code__.co_freevars, cells) if isinstance(c, (int, float, dict)) and not isinstance(c, bool)}
+    return {k: v for d in wrapped + [own] for k, v in d.items()}
 
 
 def component(kernel: LagKernel, args: Dict[str, Any], values: Dict[str, float], lag: bool, t_end: float) -> dict:

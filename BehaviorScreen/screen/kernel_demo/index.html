@@ -109,6 +109,7 @@ const RATE = {
   "OMR lateral contra λ(t)": (t, m, p) => p.B * (1 - p.f_dip * Math.exp(-t / p.tau_dip)),
   "Phototaxis Minimal Dip+Peak λ(t, m)": (t, m, p) => p.B * Math.exp(p.alpha_B * m) * (1 - p.f_dip * Math.exp(-t / p.tau))
     + p.A_peak * Math.exp(p.alpha_peak * m) * Math.E * (t / p.tau) * Math.exp(-t / p.tau),
+  "PhototaxisDip": (t, m, p) => p.B * Math.exp(p.alpha_B * m) * (1 - p.f_dip * Math.exp(-t / p.tau_dip)),
   "PhototaxisDipExGaussianPeak": (t, m, p) => p.B * Math.exp(p.alpha_B * m) * (1 - p.f_dip * Math.exp(-t / p.tau_dip))
     + p.A_peak * Math.exp(p.alpha_peak * m) * exGauss(t, p.mu, p.sigma, p.tau_decay),
   "SurvivalConstantHazard": (t, m, p) => p.B,
@@ -126,7 +127,13 @@ function lagKernel(name) {
   if (/^(Stimulus)?Burst\(k=/.test(name)) return (lag, p, c) => p.A_burst * pulse(lag, p.burst_peak_lag, c.shape_k);
   return null;
 }
-function rateKernel(name) { return name.startsWith("PreyCapture(") ? preyCapture : RATE[name] || null; }
+function rateKernel(name) {
+  if (name.startsWith("Saturating ")) {  // saturating_trials: the trial index levels off, m -> tau_m (1 - e^(-m/tau_m))
+    const f = rateKernel(name.slice("Saturating ".length));
+    return f && ((t, m, p, c) => f(t, p.tau_m * (1 - Math.exp(-m / p.tau_m)), p, c));
+  }
+  return name.startsWith("PreyCapture(") ? preyCapture : RATE[name] || null;
+}
 
 // A component's kernel parameters from the model's values: a name, or [a, b] for a / b (B_contra = B / D)
 function kernelParams(comp, values) {
