@@ -18,6 +18,7 @@ from BehaviorScreen.point_process.poisson_process import (
     PreyCapture,
     RateKernel,
     RateKernelFactory,
+    saturating_trials,
 )
 from BehaviorScreen.point_process.sided_process import SidedPoissonProcess, SidedRenewalProcess, SidedSurvivalProcess, sided_base
 from BehaviorScreen.point_process.renewal_process import (
@@ -430,7 +431,10 @@ def get_model_config() -> Dict[str, dict]:
             sided_models(RateKernelFactory.phototaxis_dip_exgaussian_peak, RateKernelFactory.phototaxis_contra, renewal=True)
             + sided_hour_rungs(RateKernelFactory.phototaxis_dip_exgaussian_peak, RateKernelFactory.phototaxis_contra)
             # the onset transient as bouts falling into step with the light (refractoriness), without a peak in the drive
-            + [side_gamma(sided_renewal(RateKernelFactory.phototaxis_dip(), RateKernelFactory.phototaxis_contra()), trial_gain=True, time_of_day=True)],
+            + [side_gamma(sided_renewal(RateKernelFactory.phototaxis_dip(), RateKernelFactory.phototaxis_contra()), trial_gain=True, time_of_day=True)]
+            # trends across trials that level off, as the trial marginal does after about 10 trials
+            + [side_gamma(sided_renewal(saturating_trials(RateKernelFactory.phototaxis_dip_exgaussian_peak()),
+                                        saturating_trials(RateKernelFactory.phototaxis_contra())), trial_gain=True, time_of_day=True)],
         ),
         "omr_lateral": experiment(
             dataset(LATERAL_TURNS, [IPSI, CONTRA], 9.0, epoch_name=gratings),

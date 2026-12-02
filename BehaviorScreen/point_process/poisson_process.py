@@ -206,6 +206,31 @@ class PreyCapture:
     )
 
 
+def saturating_trials(kernel: RateKernel) -> RateKernel:
+    """
+    The kernel with its trial index m replaced by tau_m*(1 - exp(-m/tau_m)): every trend across trials (e^(alpha m))
+    levels off after about tau_m trials; tau_m -> inf gives the kernel back.
+    """
+
+    def levelled(trial: np.ndarray, tau_m: float) -> np.ndarray:
+        return tau_m * (1.0 - xp.exp(-trial / tau_m))
+
+    def _func(t: np.ndarray, trial: np.ndarray, params: List[float]) -> np.ndarray:
+        return kernel.func(t, levelled(trial, params[-1]), params[:-1])
+
+    return replace(
+        kernel,
+        name=f"Saturating {kernel.name}",
+        func=_func,
+        param_names=[*kernel.param_names, "tau_m"],
+        initial_guesses=[*kernel.initial_guesses, 10.0],
+        bounds=[*kernel.bounds, (1.0, 1000.0)],
+        latex_formula=f"{kernel.latex_formula}, $m \\to \\tau_m(1 - e^{{-m/\\tau_m}})$",
+        integral_func=None if kernel.integral_func is None else (
+            lambda a, b, trial, params: kernel.integral_func(a, b, levelled(trial, params[-1]), params[:-1])),
+    )
+
+
 class RateKernelFactory:
 
     @staticmethod

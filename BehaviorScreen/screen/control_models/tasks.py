@@ -259,6 +259,7 @@ FOLDER_TOKENS = [
     (r"^ZeroInflated", "zi"), (r"GammaSideMixedEffects", "side_gain"), (r"GammaMixedEffects", "gain"),
     (r"BaselineOnly", "baseline_gain"), (r"\+Trial", "trial"), (r"\+Hour", "hour"), (r"SidedSurvival", "sided_survival"),
     (r"(?<!Sided)Survival ", "survival"), (r"Renewal", "renewal"), (r"Hawkes", "hawkes"),
+    (r"Saturating", "sat"),
 ]
 
 
