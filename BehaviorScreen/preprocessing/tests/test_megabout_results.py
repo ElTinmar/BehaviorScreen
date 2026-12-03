@@ -35,7 +35,7 @@ def megabouts_output(rng: np.random.Generator) -> tuple:
 
 def test_everything_megabouts_returned_survives_a_save_and_load(tmp_path: Path) -> None:
     parts = megabouts_output(np.random.default_rng(0))
-    result = MegaboutResults.of(np.arange(50, dtype=np.int64) * 2_500_000, *parts)
+    result = MegaboutResults.from_megabouts(np.arange(50, dtype=np.int64) * 2_500_000, *parts)
     path = tmp_path / "fish_0.npz"
     write_complete(path, result.save)
     loaded = MegaboutResults.load(path)
@@ -51,4 +51,4 @@ def test_an_attribute_megabouts_adds_is_not_dropped_silently() -> None:
     bouts, segments, tail, traj = megabouts_output(np.random.default_rng(0))
     traj.jerk = np.zeros(50)
     with pytest.raises(ValueError, match="jerk"):
-        MegaboutResults.of(np.arange(50), bouts, segments, tail, traj)
+        MegaboutResults.from_megabouts(np.arange(50), bouts, segments, tail, traj)

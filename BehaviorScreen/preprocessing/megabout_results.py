@@ -101,7 +101,7 @@ class MegaboutResults:
     traj: Trajectory
 
     @classmethod
-    def of(cls, timestamp: np.ndarray, bouts: Any, segments: Any, tail: Any, traj: Any) -> MegaboutResults:
+    def from_megabouts(cls, timestamp: np.ndarray, bouts: Any, segments: Any, tail: Any, traj: Any) -> MegaboutResults:
         """From Megabouts' own results (TailBouts, SegmentationResult, TailPreprocessingResult, TrajPreprocessingResult)."""
         return kept(cls, SimpleNamespace(timestamp=timestamp, bouts=bouts, segments=segments, tail=tail, traj=traj))
 

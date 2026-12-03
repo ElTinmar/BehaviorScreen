@@ -74,7 +74,7 @@ def megabout_fulltracking_pipeline(
     tracking_data = full_tracking_data_from_lp(rec.pose, 1.0 / rec.pix_per_mm)
 
     _, bouts, segments, tail, trajectory = pipeline.run(tracking_data)
-    return MegaboutResults.of(rec.frame_time_ns[: len(rec.pose)], bouts, segments, tail, trajectory)
+    return MegaboutResults.from_megabouts(rec.frame_time_ns[: len(rec.pose)], bouts, segments, tail, trajectory)
 
 
 def normalize_rows(
