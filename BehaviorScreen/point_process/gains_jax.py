@@ -9,6 +9,7 @@ import jax
 import jax.scipy.stats
 from jax.scipy.special import gammaln
 
+from . import ceiling
 from .backend import jnp, segment_sum
 
 
@@ -233,3 +234,50 @@ def log_nested_gamma_marginal(n: jnp.ndarray, S: jnp.ndarray, mask: jnp.ndarray,
     constant = (mask * (a * jnp.log(a) - gammaln(a) + gammaln(n + a))).sum(axis=1)
     log_integral = jax.scipy.special.logsumexp(log_weights + log_integrand + nodes**2 / 2, axis=1) + jnp.log(sd) + 0.5 * jnp.log(2 * jnp.pi)
     return log_integral + constant
+
+
+def _h_mode(x: jnp.ndarray, n: jnp.ndarray, S: jnp.ndarray, a: jnp.ndarray, kappa: jnp.ndarray) -> Tuple[jnp.ndarray, jnp.ndarray]:
+    """ceiling._h_mode."""
+    u = jnp.log((a + n) / (a + x * S))
+    hess = -(a + n)
+    for _ in range(ceiling.NEWTON_STEPS):
+        y = x * jnp.exp(u)
+        q = 1 / (1 + kappa * y)
+        G = y * (1 + kappa) * q
+        grad = a - a * jnp.exp(u) + (n - S * G) * q
+        hess = jnp.minimum(-a * jnp.exp(u) - n * kappa * y * q**2 - S * G * (1 - kappa * y) * q**2, -1e-3 * (a + n))
+        u = u - jnp.clip(grad / hess, -1.0, 1.0)
+    return u, 1 / jnp.sqrt(-hess)
+
+
+def log_h_integral(g: jnp.ndarray, n: jnp.ndarray, S: jnp.ndarray, a: jnp.ndarray, kappa: jnp.ndarray) -> jnp.ndarray:
+    """ceiling.log_h_integral (the rule's placement not differentiated)."""
+    g, n, S = jnp.broadcast_arrays(g, n, S)
+    mode, sd = jax.lax.stop_gradient(_h_mode(g, n, S, a, kappa))
+    z, w = (jnp.asarray(x) for x in ceiling.H_NODES)
+    u = mode[..., None] + sd[..., None] * z
+    G = (g[..., None] * jnp.exp(u)) * (1 + kappa) / (1 + kappa * g[..., None] * jnp.exp(u))
+    log_f = a * u - a * jnp.exp(u) + n[..., None] * jnp.log(G) - S[..., None] * G
+    terms = jnp.log(w / w.sum()) + z**2 / 2 + log_f
+    return jax.scipy.special.logsumexp(terms, axis=-1) + jnp.log(sd) + 0.5 * jnp.log(2 * jnp.pi) + a * jnp.log(a) - gammaln(a)
+
+
+def log_nested_ceiling_marginal(n: jnp.ndarray, S: jnp.ndarray, mask: jnp.ndarray, prior: GainPrior, a: jnp.ndarray, kappa: jnp.ndarray,
+                                nodes: jnp.ndarray, log_weights: jnp.ndarray) -> jnp.ndarray:
+    """ceiling.log_nested_ceiling_marginal, started from kappa = 0's mode and scale like frailty's."""
+    n0, S0, mask0, a0, k0 = (jax.lax.stop_gradient(x) for x in (n, S, mask, a, kappa))
+    frozen = prior.frozen()
+    mode, sd = _log_gain_mode(n0, S0, mask0, frozen, a0, jnp.zeros(n.shape[0]))
+
+    def log_terms(mode: jnp.ndarray, sd: jnp.ndarray, n, S, mask, prior, a, kappa) -> Tuple[jnp.ndarray, jnp.ndarray]:
+        v = mode[:, None] + sd[:, None] * nodes
+        per_trial = log_h_integral(jnp.exp(v)[:, None, :], n[:, :, None], S[:, :, None], a, kappa)
+        return v, log_weights + nodes**2 / 2 + prior.log_density(v) + (mask[:, :, None] * per_trial).sum(axis=1)
+
+    for _ in range(ceiling.RECENTRINGS):
+        v, terms = log_terms(mode, sd, n0, S0, mask0, frozen, a0, k0)
+        p = jnp.exp(terms - jax.scipy.special.logsumexp(terms, axis=1, keepdims=True))
+        mode = (p * v).sum(axis=1)
+        sd = jnp.clip(jnp.sqrt((p * (v - mode[:, None]) ** 2).sum(axis=1)), 1e-3, 3.0)
+    _, terms = log_terms(mode, sd, n, S, mask, prior, a, kappa)
+    return jax.scipy.special.logsumexp(terms, axis=1) + jnp.log(sd) + 0.5 * jnp.log(2 * jnp.pi)

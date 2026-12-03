@@ -14,6 +14,7 @@ from matplotlib.ticker import MaxNLocator
 from mpl_toolkits.axes_grid1 import make_axes_locatable
 
 from .dataset import PointProcessDataset
+from .ceiling import ceiling
 from .gof import FANO_POSITIONS, N_ACTIVITY_BINS
 from .inference import correlation_from_covariance
 
@@ -246,6 +247,28 @@ class DiagnosticsMixin:
                      f"ρ(Fano, activity) {_p_value(gof, 'fano_activity_rho')}, empty trials of the quietest {_p_value(gof, 'quiet_zero_fraction')}")
         _style(ax, "Median events per trial of the tenth", "Fano$_{trial}$")
 
+    def plot_panel_ceiling(self, dataset: PointProcessDataset, ax: plt.Axes) -> None:
+        """
+        The rate's factor G(g h) against the gain g h (ceiling.py), the line it would follow without a ceiling, and the
+        fish's posterior mean gains under it: fish past the knee (g > 1 / kappa: G grows at less than half the rate of
+        g) are those the ceiling holds back.
+        """
+        kappa, gains = self._kappa(), self.estimate_fish_gains(dataset)["estimated_gain"].to_numpy()
+        x = np.linspace(0, max(3.0, 1.1 * gains.max()), 300)
+        ax_fish = ax.twinx()
+        ax_fish.hist(gains, bins=40, color=BAND, alpha=0.35)
+        ax_fish.set_ylabel("Fish (posterior mean gain)")
+        ax.plot(x, x, ":", color=INK, lw=1, label="No ceiling")
+        ax.plot(x, ceiling(x, kappa), color=SERIES[1], lw=1.6, label=f"G(x), κ = {kappa:.2g}")
+        ax.axhline((1 + kappa) / kappa, color=SERIES[1], ls="--", lw=0.8, label="Ceiling (1 + κ) / κ")
+        ax.axvline(1 / kappa, color=INK, ls="--", lw=0.8)
+        ax.set_ylim(0, min(x[-1], 1.2 * (1 + kappa) / kappa))
+        ax.set_zorder(ax_fish.get_zorder() + 1)
+        ax.patch.set_visible(False)
+        ax.legend(loc="upper left", fontsize=8, frameon=False)
+        ax.set_title(f"Gain ceiling: {np.mean(gains > 1 / kappa):.0%} of the fish past the knee g = 1/κ")
+        _style(ax, "Gain x = g h", "Rate factor G(x)")
+
     def plot_panel_checks(self, gof: Dict[str, Any], ax: plt.Axes) -> None:
         """Observed value, bootstrap interval and p-value of every check, and the omnibus p-value."""
         ax.axis("off")
@@ -344,6 +367,7 @@ class DiagnosticsMixin:
             lambda ax: self.plot_panel_stream_counts(gof, ax),
             lambda ax: self.plot_panel_fish_totals(gof, ax),
             *([] if self.is_survival else [lambda ax: self.plot_panel_fish_fano(gof, ax), lambda ax: self.plot_panel_fano_by_activity(gof, ax)]),
+            *([lambda ax: self.plot_panel_ceiling(dataset, ax)] if getattr(self, "ceiling", False) else []),
             lambda ax: self.plot_panel_parameter_correlation(correlation, ax),
         ]
 

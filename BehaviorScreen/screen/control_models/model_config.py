@@ -443,7 +443,9 @@ def get_model_config() -> Dict[str, dict]:
             # a share of fish at a low gain c, a Gamma around the rest: more quiet fish and fewer extremes than one Gamma
             + [side_gamma(sided_renewal(saturating_trials(RateKernelFactory.phototaxis_dip_exgaussian_peak()),
                                         saturating_trials(RateKernelFactory.phototaxis_contra())),
-                          gains=ZeroInflatedFamily(fit_c=True, c_init=0.1), trial_gain=True, time_of_day=True)],
+                          gains=ZeroInflatedFamily(fit_c=True, c_init=0.1), trial_gain=True, time_of_day=True)]
+            # rung 04 with a ceiling on the gains: very active fish and trials gain less than in proportion
+            + [side_gamma(sided(RateKernelFactory.phototaxis_dip_exgaussian_peak(), RateKernelFactory.phototaxis_contra()), trial_gain=True, ceiling=True)],
         ),
         "omr_lateral": experiment(
             dataset(LATERAL_TURNS, [IPSI, CONTRA], 9.0, epoch_name=gratings),

@@ -70,6 +70,7 @@ PARAMETERS = {
     "r_dispersion": ("shape", "fish gains Γ(r, r): CV 1/√r across fish; larger: fish more alike"),
     "sigma_fish": ("log", "fish gains: log g_f ~ N(−σ²/2, σ²), mean 1; CV √(e^σ² − 1)"),
     "r_trial": ("shape", "trial gains Γ(a, a): CV 1/√a across a fish's trials; larger: trials more alike"),
+    "kappa": ("", "ceiling on the gains: rate × G(g h) = g h (1 + κ) / (1 + κ g h), at most (1 + κ) / κ"),
     "s_side": ("log-odds", "SD across fish of the side preference u_f"),
     "beta_hour": ("1/h", "fish gain mean e^{β (t_f − 13.5 h)}, t_f: the time the fish's recording started; not simulated here (every fish at 13:30)"),
     "z_pi_nonresponder": ("logit", "fraction of non-responding fish, σ(z)"),
@@ -135,7 +136,7 @@ def structure(model: PointProcess, values: Dict[str, float], t_end: float) -> di
         gains = model.gains
         gain = {"type": "zero_inflated", "fit_c": gains.fit_c, "c": gains.c_init, "c_upper": gains.c_upper} \
             if isinstance(gains, ZeroInflatedFamily) else {"type": "lognormal" if isinstance(gains, LognormalFamily) else "gamma"}
-        return {"kind": "gain", "gain": gain, "trial": model.trial_gain, "side": isinstance(model, SideFrailty),
+        return {"kind": "gain", "gain": gain, "trial": model.trial_gain, "ceiling": model.ceiling, "side": isinstance(model, SideFrailty),
                 "base": structure(model.base_process, values, t_end)}
     if isinstance(model, SidedRenewalProcess):
         sides = structure(model.sides, values, t_end)
