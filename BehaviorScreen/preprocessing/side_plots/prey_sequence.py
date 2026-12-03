@@ -154,10 +154,11 @@ def measure(root: Path, candidates: pd.DataFrame, saccades: pd.DataFrame) -> tup
     rows, windows = [], {}
     groups = list(candidates.groupby(["line", "condition", "file"], sort=False))[:MAX_RECORDINGS]
     for (line, condition, fish), sequences in tqdm(groups, desc="Measuring recordings"):
-        tracks = recording_tracks(root, line, condition, fish, saccades)
+        tracks, epoch_stops = recording_tracks(root, line, condition, fish, saccades)
+        left = tail_left(tracks)
         for c in sequences.itertuples():
             start, stop = bounds(c)
-            row = {**c._asdict(), **trace_quality(tracks, start, stop)}
+            row = {**c._asdict(), "tail_left": left, "epoch_stop_s": epoch_stops.iloc[np.argmin(np.abs(epoch_stops.index - c.epoch_s))], **trace_quality(tracks, start, stop)}
             rows.append(row)
             windows[c.Index] = window(tracks, start, stop)
             tqdm.write(f"{fish} {c.start_s:.1f} s: {c.sequence} | tail noise {row['tail_noise']:.2f}°, {row['tail_artifacts']} artifacts | "
@@ -182,10 +183,14 @@ def bounds(candidate: tuple) -> tuple:
     return candidate.epoch_s - MARGIN_S[0], candidate.stop_s + MARGIN_S[1]
 
 
-def draw(ax_tail: plt.Axes, ax_eyes: plt.Axes, tracks: Tracks, start: float, stop: float, epoch: str, epoch_s: float) -> None:
+def draw(
+    ax_tail: plt.Axes, ax_eyes: plt.Axes, tracks: Tracks, start: float, stop: float, epoch: str, epoch_s: float, epoch_stop_s: float, tail_left: float
+) -> None:
     """
     The tail angle over the two eye angles, with megabouts' bouts (shaded, named, their classification probability as a
-    bar below, as in the overlay), the classified saccades (lines) and the stimulus onset (dashed, named on top).
+    bar below, as in the overlay), the classified saccades (lines) and the stimulus onset (dashed, named on top); a bar
+    just above or below the tail panel while the stimulus is on: on the side of the stimulus, where the tail angle of a
+    bout towards it goes (tail_left: the sign of the tail angle of leftward bouts).
     """
     first, last = np.searchsorted(tracks.time_s, [start, stop])
     window = slice(first, last)
@@ -195,7 +200,7 @@ def draw(ax_tail: plt.Axes, ax_eyes: plt.Axes, tracks: Tracks, start: float, sto
         x0, x1 = tracks.time_s[b.onset] - start, tracks.time_s[min(b.offset, len(tracks.time_s) - 1)] - start
         color, below = bouts_category_color[b.category], ax_tail.get_xaxis_transform()
         ax_tail.axvspan(x0, x1, color=color, alpha=0.3, lw=0)
-        ax_tail.text(x0, 1.0, bouts_category_name_short[b.category], color=color, fontsize=5, transform=below, va="bottom")
+        ax_tail.text(x0, 1.06, bouts_category_name_short[b.category], color=color, fontsize=5, transform=below, va="bottom")
         ax_tail.add_patch(Rectangle((x0, -0.16), x1 - x0, 0.07, transform=below, color="0.85", lw=0, clip_on=False))
         ax_tail.add_patch(Rectangle((x0, -0.16), b.proba * (x1 - x0), 0.07, transform=below, color=color, lw=0, clip_on=False))
     for side, angle in tracks.eye_angle.items():
@@ -208,6 +213,8 @@ def draw(ax_tail: plt.Axes, ax_eyes: plt.Axes, tracks: Tracks, start: float, sto
                      transform=ax_eyes.get_xaxis_transform())
     for ax in (ax_tail, ax_eyes):
         ax.axvline(epoch_s - start, color="black", lw=0.8, ls="--")
+    up = (tail_left > 0) == epoch.endswith("left")
+    ax_tail.axvspan(epoch_s - start, min(epoch_stop_s, stop) - start, *((1.01, 1.04) if up else (-0.07, -0.04)), color="0.2", lw=0, clip_on=False)
     ax_tail.text(epoch_s - start, 1.2, epoch, fontsize=5.5, ha="center", va="bottom", transform=ax_tail.get_xaxis_transform())
     ax_eyes.set_xlim(0, stop - start)
     for ax in (ax_tail, ax_eyes):
@@ -215,17 +222,25 @@ def draw(ax_tail: plt.Axes, ax_eyes: plt.Axes, tracks: Tracks, start: float, sto
         ax.tick_params(labelsize=5, length=2)
 
 
-def recording_tracks(root: Path, line: str, condition: str, fish: str, saccades: pd.DataFrame) -> Tracks:
+def tail_left(tracks: Tracks) -> float:
+    """The sign of the tail angle in leftward bouts (megabouts' direction, LEFT = -1), over the whole recording."""
+    return -np.sign(sum(b.sign * np.nanmean(tracks.tail_angle[b.onset:b.offset + 1]) for b in tracks.bouts.itertuples() if b.sign in (-1, 1)))
+
+
+def recording_tracks(root: Path, line: str, condition: str, fish: str, saccades: pd.DataFrame) -> tuple:
+    """The recording's tracks, and the end of each epoch by its start (both in seconds from the first video frame)."""
     folder = root / line / condition
     directories = Directories(folder, metadata="results", stimuli="results", tracking="results", full_tracking="lightning_pose",
                               eyes_tracking="lightning_pose", video="results", video_timestamp="results")
     files = [f for f in find_files(directories) if fish in f.metadata.stem]
     if len(files) != 1:
         raise FileNotFoundError(f"{len(files)} recordings match {fish!r} in {folder}")
-    tracks = load_tracks(Recording(files[0]), saccades)
+    rec = Recording(files[0])
+    tracks = load_tracks(rec, saccades)
     if tracks.bouts.empty:
         raise FileNotFoundError(f"no megabouts results for {fish}: neither .npz nor .pkl")
-    return tracks
+    seconds = lambda ns: (ns - rec.frame_time_ns[0]) * 1e-9
+    return tracks, pd.Series(seconds(rec.trials.stop_timestamp.to_numpy()), index=seconds(rec.trials.start_timestamp.to_numpy()))
 
 
 def plot_grid(candidates: pd.DataFrame, windows: dict) -> plt.Figure:
@@ -236,7 +251,7 @@ def plot_grid(candidates: pd.DataFrame, windows: dict) -> plt.Figure:
     for rank, (c, cell) in enumerate(zip(candidates.itertuples(), cells), start=1):
         ax_tail, ax_eyes = cell.subplots(2, 1, sharex=True, gridspec_kw={"height_ratios": [1, 1.2], "hspace": 0.35})
         cell.subplots_adjust(top=0.74, bottom=0.15)
-        draw(ax_tail, ax_eyes, windows[c.Index], *bounds(c), c.epoch, c.epoch_s)
+        draw(ax_tail, ax_eyes, windows[c.Index], *bounds(c), c.epoch, c.epoch_s, c.epoch_stop_s, c.tail_left)
         cell.suptitle(f"{rank}. {c.line} · {c.condition} · {c.start_s:.1f} s\n{c.file}", fontsize=6, y=0.99)
         ax_tail.set_ylabel("tail (°)", fontsize=6)
         ax_eyes.set_ylabel("eyes (°)", fontsize=6)
