@@ -134,8 +134,8 @@ def sided(ipsi: RateKernel, contra: RateKernel) -> SidedPoissonProcess:
     return SidedPoissonProcess(ipsi, contra)
 
 
-def sided_renewal(ipsi: RateKernel, contra: RateKernel, shape_k: float = 1.0) -> SidedRenewalProcess:
-    return SidedRenewalProcess(ipsi, contra, RenewalKernelFactory.weibull_recovery(), stimulus_burst(shape_k))
+def sided_renewal(ipsi: RateKernel, contra: RateKernel, shape_k: float = 1.0, gained_bursts: bool = False) -> SidedRenewalProcess:
+    return SidedRenewalProcess(ipsi, contra, RenewalKernelFactory.weibull_recovery(), stimulus_burst(shape_k), gained_bursts=gained_bursts)
 
 
 def sided_survival(kernel: RateKernel) -> SidedSurvivalProcess:
@@ -443,7 +443,11 @@ def get_model_config() -> Dict[str, dict]:
             # a share of fish at a low gain c, a Gamma around the rest: more quiet fish and fewer extremes than one Gamma
             + [side_gamma(sided_renewal(saturating_trials(RateKernelFactory.phototaxis_dip_exgaussian_peak()),
                                         saturating_trials(RateKernelFactory.phototaxis_contra())),
-                          gains=ZeroInflatedFamily(fit_c=True, c_init=0.1), trial_gain=True, time_of_day=True)],
+                          gains=ZeroInflatedFamily(fit_c=True, c_init=0.1), trial_gain=True, time_of_day=True)]
+            # bursts that follow the fish and trial gains: whether simulated fish overshoot because they do not
+            + [side_gamma(sided_renewal(saturating_trials(RateKernelFactory.phototaxis_dip_exgaussian_peak()),
+                                        saturating_trials(RateKernelFactory.phototaxis_contra()), gained_bursts=True),
+                          trial_gain=True, time_of_day=True)],
         ),
         "omr_lateral": experiment(
             dataset(LATERAL_TURNS, [IPSI, CONTRA], 9.0, epoch_name=gratings),
