@@ -14,7 +14,7 @@ from megabouts.utils import bouts_category_color, bouts_category_name_short
 
 from BehaviorScreen.core import SACCADE_CLASS_COLORS
 from BehaviorScreen.preprocessing.load import Directories, find_files, parse_fish
-from BehaviorScreen.preprocessing.bouts import MegaboutResults, load_megabout
+from BehaviorScreen.preprocessing.megabout_results import MegaboutResults, load_megabout
 from BehaviorScreen.preprocessing.recording import Recording
 from BehaviorScreen.filters import apply_event_filters, exclude_qc_fish
 from BehaviorScreen.preprocessing.rig import SACCADE_NAMES

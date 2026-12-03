@@ -32,7 +32,7 @@ from BehaviorScreen.preprocessing.saccades.detect_saccades import extract_raw_ey
 from BehaviorScreen.preprocessing.saccades.saccade_pipeline import DetectionConfig
 from BehaviorScreen.preprocessing.event_context import trial_indices
 from BehaviorScreen.preprocessing.load import BehaviorFiles, Directories, find_files
-from BehaviorScreen.preprocessing.bouts import load_megabout
+from BehaviorScreen.preprocessing.megabout_results import load_megabout
 from BehaviorScreen.preprocessing.pose_estimation import eye_crop_matrix, eye_crop_size
 from BehaviorScreen.preprocessing.process import compute_angle_between_vectors
 from BehaviorScreen.preprocessing.protocol import bout_laterality, saccade_laterality

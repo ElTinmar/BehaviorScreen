@@ -5,8 +5,7 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any, NamedTuple
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -20,74 +19,10 @@ from megabouts.tracking_data import (
 
 from BehaviorScreen.preprocessing.event_context import event_context, trial_indices
 from BehaviorScreen.preprocessing.load import Directories, file_younger_than, find_files, write_complete
+from BehaviorScreen.preprocessing.megabout_results import MegaboutResults, load_megabout, megabout_path
 from BehaviorScreen.preprocessing.protocol import bout_laterality
 from BehaviorScreen.preprocessing.rig import bout_direction
 from BehaviorScreen.preprocessing.recording import Recording
-
-
-PARTS = ("bouts", "segments", "tail", "traj")
-
-
-def plain(result: Any) -> SimpleNamespace:
-    """
-    A Megabouts result object as nested namespaces of arrays: all its attributes, its configuration included, but its
-    DataFrames, which Megabouts builds from those arrays.
-    """
-    return SimpleNamespace(**{
-        name: plain(value) if hasattr(value, "__dict__") else np.asarray(value)
-        for name, value in vars(result).items() if value is not None and not isinstance(value, pd.DataFrame)
-    })
-
-
-def flatten(values: SimpleNamespace, prefix: str) -> dict[str, np.ndarray]:
-    """{"bouts.onset": ..., "segments.config.threshold": ...}"""
-    flat = {}
-    for name, value in vars(values).items():
-        flat |= flatten(value, f"{prefix}{name}.") if isinstance(value, SimpleNamespace) else {f"{prefix}{name}": value}
-    return flat
-
-
-def nested(flat: dict[str, np.ndarray]) -> SimpleNamespace:
-    root = SimpleNamespace()
-    for key, value in flat.items():
-        *path, name = key.split(".")
-        node = root
-        for part in path:
-            node = vars(node).setdefault(part, SimpleNamespace())
-        setattr(node, name, value)
-    return root
-
-
-class MegaboutResults(NamedTuple):
-    """
-    A Megabouts full-tracking run, everything it returns as plain arrays (bouts, segments with their configuration,
-    tail and trajectory preprocessing; the ethogram is a table Megabouts builds from those): saved as one .npz per fish,
-    which loads without Megabouts' or BehaviorScreen's classes.
-    """
-
-    timestamp: np.ndarray
-    bouts: SimpleNamespace
-    segments: SimpleNamespace
-    tail: SimpleNamespace
-    traj: SimpleNamespace
-
-    @classmethod
-    def of(cls, timestamp: np.ndarray, bouts: Any, segments: Any, tail: Any, traj: Any) -> MegaboutResults:
-        """From Megabouts' own results (TailBouts, SegmentationResult, TailPreprocessingResult, TrajPreprocessingResult)."""
-        return cls(np.asarray(timestamp), *(plain(part) for part in (bouts, segments, tail, traj)))
-
-    def save(self, path: Path) -> None:
-        arrays = {"timestamp": self.timestamp} | {k: v for part in PARTS for k, v in flatten(getattr(self, part), f"{part}.").items()}
-        if objects := [key for key, value in arrays.items() if value.dtype == object]:
-            raise TypeError(f"not plain arrays, would need pickle: {objects}")
-        with path.open("wb") as f:
-            np.savez_compressed(f, **arrays)
-
-    @classmethod
-    def load(cls, path: Path) -> MegaboutResults:
-        with np.load(path) as arrays:
-            saved = nested({key: arrays[key] for key in arrays.files})
-        return cls(saved.timestamp, *(getattr(saved, part) for part in PARTS))
 
 
 def full_tracking_data_from_lp(
@@ -313,33 +248,10 @@ def get_bout_metrics(rec: Recording, megabout: MegaboutResults) -> list[dict[str
 STAGES = ("detect", "augment")
 
 
-def megabout_path(rec: Recording) -> Path:
-    return rec.files.metadata.with_suffix(".npz")
-
-
 def detect_bouts(rec: Recording) -> MegaboutResults:
     """Run Megabouts (segmentation + classification) and save the result next to the metadata."""
     megabout = megabout_fulltracking_pipeline(rec)
     write_complete(megabout_path(rec), megabout.save)
-    return megabout
-
-
-def load_megabout(rec: Recording) -> MegaboutResults | None:
-    """
-    Saved Megabouts result, or None (with the reason printed) if it is missing
-    or was computed on frames in a different order than the current frame clock.
-    """
-    path = megabout_path(rec)
-    if not path.exists():
-        print(f"[detect] {rec.name}: no {path.name}")
-        return None
-
-    megabout = MegaboutResults.load(path)
-    clock = rec.frame_time_ns
-    n = min(len(megabout.timestamp), len(clock))
-    if not np.array_equal(np.asarray(megabout.timestamp[:n], dtype=np.int64), clock[:n]):
-        print(f"[detect] {rec.name}: {path.name} was computed on frames in a different order")
-        return None
     return megabout
 
 
