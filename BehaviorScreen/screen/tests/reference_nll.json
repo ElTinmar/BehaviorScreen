@@ -235,6 +235,10 @@
   "initial": 12456.633194692491,
   "moved": 12488.435724694835
  },
+ "GammaSideMixedEffects+Trial+Ceiling+Hour[SidedRenewal[Saturating PhototaxisDipExGaussianPeak | Saturating Phototaxis Contra \u03bb(t, m), history: WeibullRecovery, events: StimulusBurst(k=1)]]": {
+  "initial": 12858.024937661561,
+  "moved": 13431.004260943455
+ },
  "GammaSideMixedEffects+Trial+Ceiling[Sided[PhototaxisDipExGaussianPeak | Phototaxis Contra \u03bb(t, m)]]": {
   "initial": 12262.041358678964,
   "moved": 12225.114100891831

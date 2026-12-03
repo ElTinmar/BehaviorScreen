@@ -96,3 +96,68 @@ def test_a_fit_recovers_the_ceiling_and_the_dashboard_shows_it(rng_factory) -> N
     assert model.param_dict_["kappa"] == pytest.approx(0.8, rel=0.5)
     fig, _ = model.diagnose(dataset, gof_n_boot=3, gof_n_jobs=1)
     assert any("ceiling" in ax.get_title(loc="left") for ax in fig.axes)
+
+
+def driven_trials(seed: int, n_fish: int, n_trials: int) -> tuple:
+    from BehaviorScreen.point_process.frailty import _drive_ceiling_terms
+    rng = np.random.default_rng(seed)
+    S = rng.uniform(2, 10, (n_fish, n_trials))
+    n = rng.poisson(S * rng.gamma(2, 0.5, (n_fish, 1))).ravel()
+    stream = np.repeat(np.arange(S.size), n)
+    d, b = rng.uniform(0.2, 2, len(stream)), rng.uniform(0, 1, len(stream))
+    mask = np.ones(S.shape, bool)
+    mask[0, -1] = False
+    return d, b, stream, S, mask, *_drive_ceiling_terms(d, b, stream, S.size)
+
+
+def drive_marginal(d, b, stream, S, mask, log_P, log_total, gain, a: float, kappa: float, log_mu: np.ndarray) -> np.ndarray:
+    from BehaviorScreen.point_process.frailty import _drive_gain_mode
+    mu = np.exp(log_mu)
+    mode, sd = _drive_gain_mode(d * mu[stream // S.shape[1]], b, stream, S * mu[:, None], mask, gain, a, np.zeros(len(S)))
+    return ceiling.log_nested_drive_ceiling(log_P, log_total, S, mask, gain, a, kappa, NODES, LOG_WEIGHTS, mode - log_mu, sd, log_mu)[0]
+
+
+def test_without_a_ceiling_the_driven_marginal_is_the_closed_form() -> None:
+    from BehaviorScreen.point_process.frailty import log_nested_drive_marginal
+    d, b, stream, S, mask, log_P, log_total = driven_trials(3, 6, 4)
+    gain, mu = GammaGain(1.5, 1.5), np.random.default_rng(4).uniform(0.5, 2, 6)
+    nodes, weights = np.polynomial.hermite_e.hermegauss(40)  # the closed form's own rule, centred without recentring: finer
+    expected, _ = log_nested_drive_marginal(d * mu[stream // 4], b, stream, S * mu[:, None], mask, gain, 2.2, nodes, np.log(weights / weights.sum()), np.zeros(6))
+    assert drive_marginal(d, b, stream, S, mask, log_P, log_total, gain, 2.2, 1e-10, np.log(mu)) == pytest.approx(expected, abs=1e-3)
+
+
+def test_the_driven_marginal_matches_a_brute_force_integral() -> None:
+    d, b, stream, S, mask, log_P, log_total = driven_trials(5, 3, 3)
+    gain, a, kappa, log_mu = GammaGain(1.5, 1.5), 2.2, 0.8, np.log([0.7, 1.0, 1.4])
+    v, h = np.linspace(-9, 4, 521), np.linspace(1e-5, 10, 2001)
+    log_h = gamma_distribution.logpdf(h, a, scale=1 / a) + np.log(h[1] - h[0])
+    k = np.arange(log_P.shape[1])
+    mine = drive_marginal(d, b, stream, S, mask, log_P, log_total, gain, a, kappa, log_mu)
+    for f in range(3):
+        log_G = np.log(ceiling.ceiling(np.exp(v + log_mu[f])[:, None] * h[None, :], kappa))
+        trials = sum(log_total[s] + logsumexp(log_h + np.stack([logsumexp(log_P[s] + k * row[:, None], axis=1) for row in log_G]) - S.ravel()[s] * np.exp(log_G), axis=1)
+                     for s in f * 3 + np.flatnonzero(mask[f]))
+        assert mine[f] == pytest.approx(logsumexp(gain.log_prior(v) + np.log(v[1] - v[0]) + trials), abs=1e-3)
+
+
+def test_without_a_ceiling_driven_time_rescaling_is_the_closed_form() -> None:
+    rng = np.random.default_rng(6)
+    stream, exposure, censored = intervals(7, 6, 3)
+    burst, d, b = rng.uniform(0, 0.3, len(stream)), rng.uniform(0.2, 2, len(stream)), rng.uniform(0, 1, len(stream))
+    gain, mu = GammaGain(1.5, 1.5), rng.uniform(0.5, 2, 6)
+    fish = stream // 3
+    expected = sequential_trial_drive_taus(gain, 2.5, stream, 3, exposure * mu[fish], burst, d * mu[fish], b, censored)
+    taus = sequential_trial_drive_taus(gain, 2.5, stream, 3, exposure, burst, d, b, censored, kappa=1e-10, mu=mu)
+    assert np.exp(-taus) == pytest.approx(np.exp(-expected), abs=1e-3)
+
+
+def test_a_ceiling_on_the_driven_rate_keeps_the_residuals_calibrated(rng_factory) -> None:
+    from BehaviorScreen.point_process.renewal_process import RenewalKernelFactory, RenewalProcess
+    base = RenewalProcess(RateKernelFactory.homogeneous_poisson(), RenewalKernelFactory.weibull_recovery(),
+                          RenewalKernelFactory.burst_excitation(1.0, rate_init=1.0, relative=True))
+    model = GammaMixedEffectsProcess(base, r_init=1.5, trial_gain=True, ceiling=True)
+    model.set_params(np.array(model.initial_guesses, dtype=float))
+    rng = rng_factory(9)
+    scaffold = make_scaffold_dataset(num_fish=100, num_trials=5, duration_s=8.0)
+    dataset = simulate_dataset_from_model(model, scaffold, rng, fish_gains=model._draw_fish_gains(100, 1, rng)[:, 0])
+    _assert_residuals_exp1_calibrated(model, dataset)

@@ -134,6 +134,7 @@ def sequential_drive_taus(
 def sequential_trial_drive_taus(
     gain: Union["GammaGain", "ZeroInflatedGain"], a: float, stream: np.ndarray, num_trials: int, drive_exposure: np.ndarray,
     burst_exposure: np.ndarray, drive_rates: np.ndarray, burst_rates: np.ndarray, censored: np.ndarray, block: int = 32,
+    kappa: Optional[float] = None, mu: Optional[np.ndarray] = None,
 ) -> np.ndarray:
     """
     sequential_drive_taus with a trial gain h ~ Gamma(a, a) too (rate g h d + b), each stream's intervals in order
@@ -142,6 +143,7 @@ def sequential_trial_drive_taus(
     Poisson-binomial distribution (probabilities d / (d + b)), and E[h^k e^(-g h X)] = a^a (a)_k (a + g X)^-(a + k).
     Nodes in g for what trials with their own gains tell about it (n a / (n + a) events per trial of n), fine
     enough for a trial's own factor (its knee in log g is about 2 / sqrt(n) wide).
+    kappa: a ceiling, rate G(mu_f g h) d + b (mu per fish), h integrated numerically (ceiling.log_h_poly_integral).
     """
     taus = np.empty(len(stream))
     share = np.divide(drive_rates, drive_rates + burst_rates, out=np.ones_like(drive_rates), where=drive_rates + burst_rates > 0)
@@ -151,7 +153,10 @@ def sequential_trial_drive_taus(
     bounds = np.flatnonzero(np.concatenate([[True], fish[1:] != fish[:-1], [True]]))
 
     def trial_factor(log_coef: np.ndarray, g: np.ndarray, X: np.ndarray) -> np.ndarray:
-        """log sum_k P_jk (a)_k g^k (a + g X_j)^-(a + k), rows j x nodes (log_coef: log P_jk (a)_k)."""
+        """log sum_k P_jk (a)_k g^k (a + g X_j)^-(a + k), rows j x nodes (log_coef: log P_jk (a)_k); with a ceiling, numerical in h."""
+        if kappa is not None:
+            log_P = log_coef - gammaln(a + np.arange(log_coef.shape[1])) + gammaln(a)
+            return ceilings.log_h_poly_integral(np.broadcast_to(g, (len(X), len(g))), log_P, np.broadcast_to(X[:, None], (len(X), len(g))), a, kappa)
         log_c = np.log(a + g * X[:, None])
         log_x = np.log(np.maximum(g, 1e-300)) - log_c
         k = np.arange(log_coef.shape[1])[None, :, None]
@@ -164,6 +169,7 @@ def sequential_trial_drive_taus(
         n_eff = max(float(np.sum(n * a / (n + a))), n.max() / 8)
         exposure = float(drive_exposure[starts[f0] : ends[f1 - 1]].sum())
         g, W = gain.log_nodes(n_eff, exposure * n_eff / max(n.sum(), 1.0))
+        g = g if mu is None else g * mu[fish[f0]]
         for s, e in trials:
             L = e - s
             P = np.zeros((L + 1, L + 1))
@@ -529,9 +535,9 @@ class Frailty(_GainWrapper):
     fish f are scaled by mu_f. estimate_fish_gains reports g_f, the gain once mu_f is
     accounted for.
 
-    ceiling: the rate scales with G(g_f h_fm) = g h (1 + kappa) / (1 + kappa g h) ('kappa'), at most (1 + kappa) /
-    kappa times the base's: very active fish and trials gain less than in proportion (ceiling.py). With a trial
-    gain on the whole intensity, without time_of_day.
+    ceiling: the rate (or its driven part) scales with G(g_f h_fm) = g h (1 + kappa) / (1 + kappa g h) ('kappa'), at
+    most (1 + kappa) / kappa times the base's: very active fish and trials gain less than in proportion (ceiling.py).
+    Needs a trial gain and a Gamma or lognormal fish gain; time_of_day (only on the driven rate) scales g inside G.
     """
 
     def __init__(
@@ -539,8 +545,8 @@ class Frailty(_GainWrapper):
         ceiling: bool = False,
     ) -> None:
         super().__init__(base_process, gains)
-        if ceiling and not (trial_gain and not base_process.gain_scales_drive_only and not time_of_day and not isinstance(gains, ZeroInflatedFamily)):
-            raise ValueError("a ceiling needs a trial gain on the whole intensity, without time_of_day or a zero-inflated gain")
+        if ceiling and not (trial_gain and not isinstance(gains, ZeroInflatedFamily) and (base_process.gain_scales_drive_only or not time_of_day)):
+            raise ValueError("a ceiling needs a trial gain and a Gamma or lognormal fish gain, and time_of_day only on a driven rate")
         if isinstance(gains, LognormalFamily) and not (base_process.gain_scales_drive_only or trial_gain):
             raise ValueError("lognormal fish gains need a gain on a driven rate (renewal bases) or a trial gain")
         if isinstance(gains, ZeroInflatedFamily) and trial_gain and not base_process.gain_scales_drive_only:
@@ -587,10 +593,12 @@ class Frailty(_GainWrapper):
     @property
     def starts_from(self) -> Optional[str]:
         """
-        With time_of_day or a ceiling: the same model without it, whose fit a ladder starts this one from (beta_hour
-        = 0, kappa at its guess).
+        With a ceiling, or else time_of_day: the same model without it, whose fit a ladder starts this one from (kappa
+        at its guess, or beta_hour = 0).
         """
-        return self.name.replace("+Hour", "").replace("+Ceiling", "") if self.time_of_day or self.ceiling else None
+        if self.ceiling:
+            return self.name.replace("+Ceiling", "")
+        return self.name.replace("+Hour", "") if self.time_of_day else None
 
     @property
     def _suffix(self) -> str:
@@ -716,6 +724,13 @@ class Frailty(_GainWrapper):
         constant, drive_rates, burst_rates, stream, drive_exposure, burst_exposure = self.base_process.jax_drive_likelihood_terms(
             params[: self._n_base], a["base"]
         )
+        if self.ceiling:
+            log_mu = jnp.log(self._jax_hour_factor(params, a)) if self.time_of_day else jnp.zeros(a["num_fish"])
+            log_z = gains_jax.log_nested_drive_ceiling(
+                drive_rates, burst_rates, stream, a["position"], a["max_events"], drive_exposure, a["mask"], self._jax_prior(params),
+                params[self._trial_idx], params[self._trial_idx + 1], log_mu, jnp.asarray(self._gain_nodes), jnp.asarray(self._gain_log_weights),
+            )
+            return -(constant + jnp.sum(jnp.where(a["active"], log_z - burst_exposure.sum(axis=1), 0.0)))
         if self.time_of_day:  # phantom events (padding) belong to stream num_fish * num_trials: factor 1
             mu = self._jax_hour_factor(params, a)
             drive_rates = drive_rates * jnp.where(stream < drive_exposure.size, mu[jnp.minimum(stream // a["num_trials"], a["num_fish"] - 1)], 1.0)
@@ -739,8 +754,11 @@ class Frailty(_GainWrapper):
             constant, drive_rates, burst_rates, stream, drive_exposure, burst_exposure = self.base_process.drive_likelihood_terms(
                 dataset, self._base_params(params)
             )
-            drive_rates, drive_exposure = self._scale_drive(params, dataset, drive_rates, stream, drive_exposure)
             active = dataset.fish_trial_mask.any(axis=1)
+            if self.ceiling:
+                log_z = self._drive_ceiling(params, dataset, drive_rates, burst_rates, stream, drive_exposure)[0]
+                return -(constant + float(np.sum(log_z[active] - burst_exposure.sum(axis=1)[active])))
+            drive_rates, drive_exposure = self._scale_drive(params, dataset, drive_rates, stream, drive_exposure)
             if self.trial_gain:
                 log_z, self._gain_mode = log_nested_drive_marginal(
                     drive_rates, burst_rates, stream, drive_exposure, dataset.fish_trial_mask, self._gain(params),
@@ -770,6 +788,26 @@ class Frailty(_GainWrapper):
         active = dataset.fish_trial_mask.any(axis=1)
         return -(base_ll + float(np.sum(self._gain(params).log_marginal(N[active], S[active]))))
 
+    def _drive_ceiling(
+        self, params: List[float], dataset: PointProcessDataset, drive_rates: np.ndarray, burst_rates: np.ndarray, stream: np.ndarray, S: np.ndarray,
+        stream_gains: bool = False,
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """
+        With a ceiling on the driven rate: log of each fish's integral (ceiling.log_nested_drive_ceiling, started
+        from the modes without a ceiling) and its posterior mean gain g, or with stream_gains, the posterior mean of
+        G(mu_f g h) per stream.
+        """
+        mask, gain, a, kappa = dataset.fish_trial_mask, self._gain(params), self._r_trial(params), self._kappa(params)
+        log_mu = np.log(self._hour_factor(params, dataset))
+        scaled_d, scaled_S = self._scale_drive(params, dataset, drive_rates, stream, S)
+        self._gain_mode, sd = _drive_gain_mode(scaled_d, burst_rates, stream, scaled_S, mask, gain, a, self._fish_modes(dataset))
+        log_P, log_total = _drive_ceiling_terms(drive_rates, burst_rates, stream, S.size)
+        nodes = (self._gain_nodes, self._gain_log_weights)
+        log_z, mode, sd, gains = ceilings.log_nested_drive_ceiling(log_P, log_total, S, mask, gain, a, kappa, *nodes, self._gain_mode - log_mu, sd, log_mu)
+        if stream_gains:
+            gains = ceilings.posterior_stream_ceiling_gains(log_P, log_total, S, mask, gain, a, kappa, *nodes, mode, sd, log_mu)
+        return log_z, gains
+
     def conditional_rate(self, dataset: PointProcessDataset, side: Optional[int] = None) -> Optional[np.ndarray]:
         """
         Rate (Hz, trial x time bin) given each fish's observed bouts and its own gains,
@@ -781,14 +819,17 @@ class Frailty(_GainWrapper):
             return None
         self._nll(list(self.params_), dataset)  # posterior modes of this dataset's fish
         _, d, b, stream, S, _ = self.base_process.drive_likelihood_terms(dataset, self._base_params(self.params_))
-        d, S = self._scale_drive(self.params_, dataset, d, stream, S)
-        if self.trial_gain:
-            gains = posterior_stream_gains(d, b, stream, S, dataset.fish_trial_mask, self._gain(), self._r_trial(),
-                                           self._gain_nodes, self._gain_log_weights, self._fish_modes(dataset))
+        mu = self._hour_factor(self.params_, dataset)[:, None]
+        if self.ceiling:  # E[G(mu g h)]: mu inside
+            gains = self._drive_ceiling(list(self.params_), dataset, d, b, stream, S, stream_gains=True)[1]
+        elif self.trial_gain:
+            d, S = self._scale_drive(self.params_, dataset, d, stream, S)
+            gains = mu * posterior_stream_gains(d, b, stream, S, dataset.fish_trial_mask, self._gain(), self._r_trial(),
+                                                self._gain_nodes, self._gain_log_weights, self._fish_modes(dataset))
         else:
+            d, S = self._scale_drive(self.params_, dataset, d, stream, S)
             _, fish_gains = self._gain().evidence_by_fish(d, b, stream // dataset.num_trials, S.sum(axis=1), n_nodes=30)
-            gains = np.repeat(fish_gains[:, None], dataset.num_trials, axis=1)
-        gains = gains * self._hour_factor(self.params_, dataset)[:, None]
+            gains = mu * np.repeat(fish_gains[:, None], dataset.num_trials, axis=1)
         renewal = getattr(self.base_process, "ground", self.base_process)
         rate, n = np.zeros((dataset.num_trials, len(dataset.t_centers))), np.zeros(dataset.num_trials)
         for f, m, t_ev in dataset.iter_streams():
@@ -874,14 +915,19 @@ class Frailty(_GainWrapper):
         else:
             drive, stream, censored = self._whole_rate_intervals(dataset)
             burst, drive_rates, burst_rates = np.zeros_like(drive), np.ones_like(drive), np.zeros_like(drive)
-        mu = self._hour_factor(self.params_, dataset)[stream // dataset.num_trials]
-        drive, drive_rates = drive * mu, drive_rates * mu
-        if self.ceiling:
+        mu = self._hour_factor(self.params_, dataset)
+        if self.ceiling and self.base_process.gain_scales_drive_only:  # mu_f inside G: on the fish's gains
+            taus = sequential_trial_drive_taus(self._gain(), self._r_trial(), stream, dataset.num_trials, drive, burst, drive_rates, burst_rates,
+                                               censored, kappa=self._kappa(), mu=mu)
+        elif self.ceiling:
             taus, _ = ceilings.ceiling_trial_taus(self._gain(), self._r_trial(), self._kappa(), stream, dataset.num_trials, dataset.num_fish, drive, censored)
-        elif self.trial_gain:
-            taus = sequential_trial_drive_taus(self._gain(), self._r_trial(), stream, dataset.num_trials, drive, burst, drive_rates, burst_rates, censored)
         else:
-            taus = sequential_drive_taus(self._gain(), stream // dataset.num_trials, drive, burst, drive_rates, burst_rates, censored)
+            mu = mu[stream // dataset.num_trials]
+            drive, drive_rates = drive * mu, drive_rates * mu
+            if self.trial_gain:
+                taus = sequential_trial_drive_taus(self._gain(), self._r_trial(), stream, dataset.num_trials, drive, burst, drive_rates, burst_rates, censored)
+            else:
+                taus = sequential_drive_taus(self._gain(), stream // dataset.num_trials, drive, burst, drive_rates, burst_rates, censored)
         ends = np.flatnonzero(censored)[:-1] + 1
         return {divmod(int(s[0]), dataset.num_trials): list(zip(t.tolist(), c.tolist()))
                 for s, t, c in zip(np.split(stream, ends), np.split(taus, ends), np.split(censored, ends))}
@@ -902,9 +948,12 @@ class Frailty(_GainWrapper):
         hour = {"time_of_day_factor": mu} if self.time_of_day else {}
         if self.base_process.gain_scales_drive_only:
             _, drive_rates, burst_rates, stream, drive_exposure, _ = self.base_process.drive_likelihood_terms(dataset, self._base_params(self.params_))
-            drive_rates, drive_exposure = self._scale_drive(self.params_, dataset, drive_rates, stream, drive_exposure)
             fish = stream // dataset.num_trials
-            _, gains = self._gain().evidence_by_fish(drive_rates, burst_rates, fish, drive_exposure.sum(axis=1), n_nodes=30)
+            if self.ceiling:
+                gains = self._drive_ceiling(list(self.params_), dataset, drive_rates, burst_rates, stream, drive_exposure)[1]
+            else:
+                drive_rates, drive_exposure = self._scale_drive(self.params_, dataset, drive_rates, stream, drive_exposure)
+                _, gains = self._gain().evidence_by_fish(drive_rates, burst_rates, fish, drive_exposure.sum(axis=1), n_nodes=30)
             active = np.flatnonzero(dataset.fish_trial_mask.any(axis=1))
             return pd.DataFrame({"fish_idx": active, "n_events": np.bincount(fish, minlength=dataset.num_fish)[active], "estimated_gain": gains[active],
                                  **{k: v[active] for k, v in hour.items()}})
@@ -1068,6 +1117,27 @@ def posterior_stream_gains(
     return (post * np.exp(log_gh)).sum(axis=1).reshape(S.shape)
 
 
+def _drive_gain_mode(
+    drive_rates: np.ndarray, burst_rates: np.ndarray, stream: np.ndarray, S: np.ndarray, mask: np.ndarray, gain: Union[GammaGain, LognormalGain],
+    a: float, mode: np.ndarray,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """_log_gain_mode with every event counted by its driven share, at the gain: both iterated to their fixed point."""
+    for _ in range(100):
+        g_events = np.exp(mode)[stream // S.shape[1]] * drive_rates
+        share = np.bincount(stream, weights=g_events / np.maximum(g_events + burst_rates, 1e-300), minlength=S.size).reshape(S.shape)
+        previous, (mode, sd) = mode, _log_gain_mode(share, S, mask, gain, a, mode)
+        if np.max(np.abs(mode - previous), initial=0.0) < 1e-10:
+            break
+    return mode, sd
+
+
+def _drive_ceiling_terms(drive_rates: np.ndarray, burst_rates: np.ndarray, stream: np.ndarray, n_streams: int) -> Tuple[np.ndarray, np.ndarray]:
+    """log of each stream's Poisson-binomial distribution of driven events (streams x K) and of the product of its events' total rates."""
+    total = np.maximum(drive_rates + burst_rates, 1e-300)
+    with np.errstate(divide="ignore"):
+        return np.log(poisson_binomial(drive_rates / total, stream, n_streams)), np.bincount(stream, weights=np.log(total), minlength=n_streams)
+
+
 def _nested_drive_integrand(
     drive_rates: np.ndarray, burst_rates: np.ndarray, stream: np.ndarray, S: np.ndarray, mask: np.ndarray,
     gain: Union[GammaGain, LognormalGain, ZeroInflatedGain], a: float, nodes: np.ndarray, log_weights: np.ndarray, mode: np.ndarray,
@@ -1084,12 +1154,7 @@ def _nested_drive_integrand(
     k = np.arange(pmf.shape[1])
     with np.errstate(divide="ignore"):
         log_coef = np.log(pmf) + gammaln(a + k) - gammaln(a)  # P_k (a)_k
-    for _ in range(100):  # the driven shares depend on the gains: iterate both to their fixed point
-        g_events = np.exp(mode)[stream // n_trials] * drive_rates
-        share = np.bincount(stream, weights=g_events / np.maximum(g_events + burst_rates, 1e-300), minlength=S.size).reshape(S.shape)
-        previous, (mode, sd) = mode, _log_gain_mode(share, S, mask, responder, a, mode)
-        if np.max(np.abs(mode - previous), initial=0.0) < 1e-10:
-            break
+    mode, sd = _drive_gain_mode(drive_rates, burst_rates, stream, S, mask, responder, a, mode)
     v = mode[:, None] + sd[:, None] * nodes  # fish x nodes
     log_measure = log_weights + nodes**2 / 2 + np.log(sd)[:, None] + 0.5 * np.log(2 * np.pi) + responder.log_prior(v)
     if isinstance(gain, ZeroInflatedGain):
@@ -1115,11 +1180,11 @@ def _nested_drive_integrand(
 def gain_formula(base: PointProcess, trial_gain: bool, ceiling: bool = False) -> str:
     """The base's formula (LaTeX, no $) with the gains where they act: its driven rate only, or all of it (through a ceiling)."""
     gain = r"g_f h_{fm}" if trial_gain else "g_f"
+    definition = r",\ G(x) = \frac{x(1+\kappa)}{1+\kappa x}" if ceiling else ""
+    gain = f"G({gain})" if ceiling else gain
     if base.gain_scales_drive_only:
-        return base.latex_with_gain(gain).strip("$")
-    if ceiling:
-        return rf"\left[{base.latex_formula.strip('$')}\right] \times G({gain}),\ G(x) = \frac{{x(1+\kappa)}}{{1+\kappa x}}"
-    return rf"\left[{base.latex_formula.strip('$')}\right] \times {gain}"
+        return base.latex_with_gain(gain).strip("$") + definition
+    return rf"\left[{base.latex_formula.strip('$')}\right] \times {gain}" + definition
 
 
 def log_sigmoid(x: np.ndarray) -> np.ndarray:

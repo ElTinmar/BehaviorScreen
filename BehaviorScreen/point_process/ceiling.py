@@ -129,3 +129,100 @@ def ceiling_moments(gain, a: float, kappa: float, n_h: int = 64) -> Dict[str, fl
 def posterior_mean_gains(log_g: np.ndarray) -> np.ndarray:
     """Each fish's posterior mean gain from its log weights on GRID_V."""
     return np.exp(log_g) @ np.exp(GRID_V)
+
+
+def _log_ceiling(y: np.ndarray, kappa: float) -> np.ndarray:
+    """log G(y), at least log(1e-300) (G = 0 at y = 0)."""
+    return np.log(np.maximum(ceiling(y, kappa), 1e-300))
+
+
+def _poly_moments(log_P: np.ndarray, log_G: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """Mean and variance of k under weights P_k G^k (log_P: ... x K, log_G: ...)."""
+    k = np.arange(log_P.shape[-1])
+    terms = log_P + k * log_G[..., None]
+    w = np.exp(terms - logsumexp(terms, axis=-1, keepdims=True))
+    mean = (w * k).sum(axis=-1)
+    return mean, (w * k**2).sum(axis=-1) - mean**2
+
+
+def _t_poly_mode(g: np.ndarray, log_P: np.ndarray, S: np.ndarray, a: float, kappa: float) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    Mode and curvature scale of log_h_poly_integral's integrand in t = h^(1/3) (where a Gamma is nearly normal):
+    (3a - 1) log t - a t^3 + log sum_k P_k G^k - S G, G = G(g t^3); Newton from kappa = 0's mode.
+    """
+    t = np.cbrt(np.maximum(a + _poly_moments(log_P, _log_ceiling(g, kappa))[0] - 1 / 3, 1e-3) / (a + g * S))
+    for _ in range(NEWTON_STEPS):
+        y = g * t**3
+        q, G = 1 / (1 + kappa * y), ceiling(y, kappa)
+        n, var = _poly_moments(log_P, _log_ceiling(y, kappa))
+        grad = (3 * a - 1) / t - 3 * a * t**2 + (n - S * G) * 3 * q / t
+        hess = (-(3 * a - 1) - 6 * a * t**3 + 9 * q**2 * (var - S * G) - 3 * (n - S * G) * (3 * kappa * q**2 * y + q)) / t**2
+        hess = np.minimum(hess, -1e-3 * (a + n) / t**2)
+        t = np.maximum(t - np.clip(grad / hess, -t / 2, t / 2), 1e-6)
+    return t, 1 / np.sqrt(-hess)
+
+
+def log_h_poly_integral(g: np.ndarray, log_P: np.ndarray, S: np.ndarray, a: float, kappa: float) -> np.ndarray:
+    """
+    log of the integral over h ~ Gamma(a, a) of sum_k P_k G(g h)^k e^(-G(g h) S): a trial whose events are driven with
+    the Poisson-binomial probabilities P (the rest bursts). g, S: rows x nodes, log_P: rows x K. Gauss-Hermite in
+    t = h^(1/3) (a skewed Gamma posterior in h is nearly normal there).
+    """
+    log_P = log_P[:, None, :]
+    mode, sd = _t_poly_mode(g, log_P, S, a, kappa)
+    z, w = H_NODES
+    t = mode[..., None] + sd[..., None] * z
+    inside = t > 0
+    t = np.where(inside, t, 1.0)
+    log_G = _log_ceiling(g[..., None] * t**3, kappa)
+    log_poly = logsumexp(log_P[:, :, None, :] + np.arange(log_P.shape[-1]) * log_G[..., None], axis=-1)
+    log_f = np.log(3) + (3 * a - 1) * np.log(t) - a * t**3 + log_poly - S[..., None] * np.exp(log_G)
+    terms = np.where(inside, np.log(w / w.sum()) + z**2 / 2 + log_f, -np.inf)
+    return logsumexp(terms, axis=-1) + np.log(sd) + 0.5 * np.log(2 * np.pi) + a * np.log(a) - gammaln(a)
+
+
+def _drive_node_terms(
+    log_P: np.ndarray, log_total: np.ndarray, S: np.ndarray, mask: np.ndarray, gain, a: float, kappa: float, nodes: np.ndarray,
+    log_weights: np.ndarray, mode: np.ndarray, sd: np.ndarray, log_mu: np.ndarray, chunk: int = 256,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """v = log g (fish x nodes), each node's log term (fish x nodes) and each stream's log integral over h (streams x nodes)."""
+    n_fish, n_trials = S.shape
+    v = mode[:, None] + sd[:, None] * nodes
+    g = np.exp(v + log_mu[:, None]).repeat(n_trials, axis=0)
+    per_stream = np.concatenate([
+        log_h_poly_integral(g[i : i + chunk], log_P[i : i + chunk], S.ravel()[i : i + chunk, None], a, kappa) for i in range(0, len(g), chunk)
+    ])
+    log_z = (log_total[:, None] + per_stream) * mask.ravel()[:, None]
+    return v, log_weights + nodes**2 / 2 + gain.log_prior(v) + log_z.reshape(n_fish, n_trials, -1).sum(axis=1), per_stream
+
+
+def log_nested_drive_ceiling(
+    log_P: np.ndarray, log_total: np.ndarray, S: np.ndarray, mask: np.ndarray, gain, a: float, kappa: float, nodes: np.ndarray,
+    log_weights: np.ndarray, mode: np.ndarray, sd: np.ndarray, log_mu: np.ndarray,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """
+    log_nested_ceiling_marginal for a gain on the driven rate: each stream's events driven with the Poisson-binomial
+    probabilities P (log_P, streams x K; log_total: the log of the product of their total rates), S its driven
+    exposure, the rate G(mu_f g h) d + b (log_mu per fish). Also the nodes' final centre and scale and each fish's
+    posterior mean gain g.
+    """
+    for recentring in range(RECENTRINGS + 1):
+        v, log_terms, _ = _drive_node_terms(log_P, log_total, S, mask, gain, a, kappa, nodes, log_weights, mode, sd, log_mu)
+        p = np.exp(log_terms - logsumexp(log_terms, axis=1, keepdims=True))
+        if recentring == RECENTRINGS:
+            return logsumexp(log_terms, axis=1) + np.log(sd) + 0.5 * np.log(2 * np.pi), mode, sd, (p * np.exp(v)).sum(axis=1)
+        mode = (p * v).sum(axis=1)
+        sd = np.clip(np.sqrt((p * (v - mode[:, None]) ** 2).sum(axis=1)), 1e-3, 3.0)
+
+
+def posterior_stream_ceiling_gains(
+    log_P: np.ndarray, log_total: np.ndarray, S: np.ndarray, mask: np.ndarray, gain, a: float, kappa: float, nodes: np.ndarray,
+    log_weights: np.ndarray, mode: np.ndarray, sd: np.ndarray, log_mu: np.ndarray,
+) -> np.ndarray:
+    """Posterior mean of G(mu_f g h) per stream (fish x trial), on log_nested_drive_ceiling's final nodes (mode, sd)."""
+    args = (S, mask, gain, a, kappa, nodes, log_weights, mode, sd, log_mu)
+    _, log_terms, per_stream = _drive_node_terms(log_P, log_total, *args)
+    shifted = np.hstack([np.full((len(log_P), 1), -np.inf), log_P])  # sum_k P_k G^(k + 1)
+    _, _, per_stream_G = _drive_node_terms(shifted, log_total, *args)
+    p = np.exp(log_terms - logsumexp(log_terms, axis=1, keepdims=True)).repeat(S.shape[1], axis=0)
+    return (p * np.exp(per_stream_G - per_stream)).sum(axis=1).reshape(S.shape)
