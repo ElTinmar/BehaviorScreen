@@ -129,4 +129,3 @@ def ceiling_moments(gain, a: float, kappa: float, n_h: int = 64) -> Dict[str, fl
 def posterior_mean_gains(log_g: np.ndarray) -> np.ndarray:
     """Each fish's posterior mean gain from its log weights on GRID_V."""
     return np.exp(log_g) @ np.exp(GRID_V)
-
