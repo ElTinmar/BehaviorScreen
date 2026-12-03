@@ -7,20 +7,26 @@ finds the sequences in the tables, measures the traces (noise and artifacts) of 
 holding the best ones, writes them to prey_sequences.csv and draws the cleanest N_SHOWN in one grid,
 prey_sequences.pdf / .png.
 
+Megabouts results are read from the .npz, or from the old .pkl (in memory, nothing written) where not yet converted.
+
 The tables are the merged ones (line, condition, file / fish columns); times are seconds from the first video frame.
 """
+import pickle
 import sys
 from dataclasses import replace
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.patches import Rectangle
 import pandas as pd
 from megabouts.utils import bouts_category_color, bouts_category_name, bouts_category_name_short
 from tqdm import tqdm
 
 from BehaviorScreen.core import SACCADE_CLASS_COLORS, SACCADE_CLASS_NAMES
+from BehaviorScreen.preprocessing import overlay
 from BehaviorScreen.preprocessing.load import Directories, find_files
+from BehaviorScreen.preprocessing.megabout_results import MegaboutResults, load_megabout, megabout_path
 from BehaviorScreen.preprocessing.overlay import Tracks, load_tracks
 from BehaviorScreen.preprocessing.recording import Recording
 from BehaviorScreen.preprocessing.rig import SACCADE_NAMES
@@ -29,15 +35,51 @@ CONVERGENT = {c for c, name in SACCADE_CLASS_NAMES.items() if "onvergent" in nam
 DIVERGENT = {c for c, name in SACCADE_CLASS_NAMES.items() if name == "Divergent"}
 J_TURN = bouts_category_name.index("J_turn")
 PREY_EPOCH = r"prey capture (left|right)$"
+LINES = ["WT"]  # searched lines; None for all
 MAX_SEQUENCE_S = 8.0
 MARGIN_S = (0.5, 1.0)  # shown before the convergent and after the divergent saccade
 N_SHOWN, N_COLUMNS = 20, 4
 MIN_PROBA = 0.5  # mean bout classification confidence
-MAX_RECORDINGS = 25  # loaded to measure traces, about a minute each
+MAX_RECORDINGS = 5  # loaded to measure traces, about a minute each
 MIN_EYES_TRACKED = 0.95  # share of the window's samples with both eyes above the saccade detection's likelihood
-TAIL_JUMP_DEG, EYE_JUMP_DEG = 10.0, 5.0  # a frame-to-frame step this large outside a bout / saccade is an artifact
+TAIL_JUMP_DEG, EYE_JUMP_DEG = 10.0, 7.5  # a frame-to-frame step this large outside a bout / saccade is an artifact
 SACCADE_S = 0.1  # around a saccade onset, eye steps are movement, not noise
 EYE_COLORS = {"left": "#3c96f0", "right": "#f07846"}
+SHORT_WORDS = {"Biphasic": "Bi.", "convergent": "Conv.", "Conjugate": "Conj.", "Miniature": "Mini", "left": "L", "right": "R"}
+
+
+class Saved(tuple):
+    """Any old pickled MegaboutResults: its values in their saved order (or, pickled as a class, in its __dict__)."""
+
+    def __new__(cls, *values: object) -> "Saved":
+        return tuple.__new__(cls, values)
+
+
+class Unpickler(pickle.Unpickler):
+    def find_class(self, module: str, name: str) -> type:
+        return Saved if name == "MegaboutResults" else super().find_class(module, name)
+
+
+def load_npz_or_pickle(rec: Recording) -> MegaboutResults | None:
+    """load_megabout, or where there is only the old .pkl, its content read as in megabouts_pkl_to_npz.py."""
+    pkl = megabout_path(rec).with_suffix(".pkl")
+    if megabout_path(rec).exists() or not pkl.exists():
+        return load_megabout(rec)
+    with pkl.open("rb") as f:
+        saved = Unpickler(f).load()
+    saved = tuple(saved) or tuple(vars(saved).values())  # a NamedTuple's values, or a dataclass's state
+    by_class = {type(value).__name__: value for value in saved}
+    segments = by_class.get("SegmentationResult") or by_class["EthogramFullTracking"].segments
+    timestamp = next(v for v in saved if isinstance(v, np.ndarray))
+    result = MegaboutResults.from_megabouts(timestamp, by_class["TailBouts"], segments, by_class["TailPreprocessingResult"], by_class["TrajPreprocessingResult"])
+    n = min(len(result.timestamp), len(rec.frame_time_ns))
+    if not np.array_equal(np.asarray(result.timestamp[:n], dtype=np.int64), rec.frame_time_ns[:n]):
+        print(f"[detect] {rec.name}: {pkl.name} was computed on frames in a different order")
+        return None
+    return result
+
+
+overlay.load_megabout = load_npz_or_pickle  # what load_tracks calls
 
 
 def find(bouts_csv: Path, saccades_csv: Path) -> pd.DataFrame:
@@ -48,7 +90,7 @@ def find(bouts_csv: Path, saccades_csv: Path) -> pd.DataFrame:
     bouts, saccades = pd.read_csv(bouts_csv, low_memory=False), pd.read_csv(saccades_csv, low_memory=False)
     swims_of = {fish: swims.sort_values("time_start") for fish, swims in bouts.groupby("file")}
     saccades = saccades.rename(columns={"fish": "file"}) if "file" not in saccades else saccades
-    saccades = saccades[saccades.epoch_name.astype(str).str.match(PREY_EPOCH)]
+    saccades = saccades[saccades.epoch_name.astype(str).str.match(PREY_EPOCH) & (LINES is None or saccades.line.isin(LINES))]
     rows = []
     groups = saccades.groupby(["line", "condition", "file"])
     for (line, condition, fish), events in tqdm(groups, total=groups.ngroups, desc="Searching recordings"):
@@ -133,23 +175,29 @@ def rank(measured: pd.DataFrame) -> pd.DataFrame:
 
 
 def draw(ax_tail: plt.Axes, ax_eyes: plt.Axes, tracks: Tracks, start: float, stop: float) -> None:
-    """The tail angle over the two eye angles, with megabouts' bouts (shaded, named) and the classified saccades (lines)."""
+    """
+    The tail angle over the two eye angles, with megabouts' bouts (shaded, named, their classification probability as a
+    bar below, as in the overlay) and the classified saccades (lines).
+    """
     first, last = np.searchsorted(tracks.time_s, [start, stop])
     window = slice(first, last)
     t = tracks.time_s[window] - start
     ax_tail.plot(t, tracks.tail_angle[window], color="black", lw=0.6)
     for b in tracks.bouts[(tracks.bouts.offset > first) & (tracks.bouts.onset < last)].itertuples():
         x0, x1 = tracks.time_s[b.onset] - start, tracks.time_s[min(b.offset, len(tracks.time_s) - 1)] - start
-        ax_tail.axvspan(x0, x1, color=bouts_category_color[b.category], alpha=0.3, lw=0)
-        ax_tail.text(x0, 1.0, bouts_category_name_short[b.category], color=bouts_category_color[b.category], fontsize=5,
-                     transform=ax_tail.get_xaxis_transform(), va="bottom")
+        color, below = bouts_category_color[b.category], ax_tail.get_xaxis_transform()
+        ax_tail.axvspan(x0, x1, color=color, alpha=0.3, lw=0)
+        ax_tail.text(x0, 1.0, bouts_category_name_short[b.category], color=color, fontsize=5, transform=below, va="bottom")
+        ax_tail.add_patch(Rectangle((x0, -0.16), x1 - x0, 0.07, transform=below, color="0.85", lw=0, clip_on=False))
+        ax_tail.add_patch(Rectangle((x0, -0.16), b.proba * (x1 - x0), 0.07, transform=below, color=color, lw=0, clip_on=False))
     for side, angle in tracks.eye_angle.items():
         ax_eyes.plot(t, np.where(tracks.eye_ok[side][window], angle[window], np.nan), color=EYE_COLORS[side], lw=0.7)
     for s in tracks.saccades[(tracks.saccades.onset_s >= start) & (tracks.saccades.onset_s <= stop)].itertuples():
         color = SACCADE_CLASS_COLORS.get(int(s.cluster), "grey")
         ax_eyes.axvline(s.onset_s - start, color=color, lw=0.9)
-        ax_eyes.text(s.onset_s - start, 1.0, SACCADE_NAMES.get(int(s.cluster), str(s.cluster)), color=color, fontsize=5,
-                     transform=ax_eyes.get_xaxis_transform(), va="bottom")
+        name = " ".join(SHORT_WORDS.get(w, w) for w in SACCADE_NAMES.get(int(s.cluster), str(s.cluster)).split())
+        ax_eyes.text(s.onset_s - start, 0.5, name, color=color, fontsize=5, rotation=90, ha="right", va="center",
+                     transform=ax_eyes.get_xaxis_transform())
     ax_eyes.set_xlim(0, stop - start)
     for ax in (ax_tail, ax_eyes):
         ax.spines[["top", "right"]].set_visible(False)
@@ -163,7 +211,10 @@ def recording_tracks(root: Path, line: str, condition: str, fish: str, saccades:
     files = [f for f in find_files(directories) if fish in f.metadata.stem]
     if len(files) != 1:
         raise FileNotFoundError(f"{len(files)} recordings match {fish!r} in {folder}")
-    return load_tracks(Recording(files[0]), saccades)
+    tracks = load_tracks(Recording(files[0]), saccades)
+    if tracks.bouts.empty:
+        raise FileNotFoundError(f"no megabouts results for {fish}: neither .npz nor .pkl")
+    return tracks
 
 
 def plot_grid(candidates: pd.DataFrame, windows: dict) -> plt.Figure:
