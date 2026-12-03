@@ -1,11 +1,11 @@
 """
-One-off figure helper: prey capture sequences (convergent saccade, J-turns, divergent saccade).
+One-off figure helper: prey capture sequences (convergent saccade, J-turns, divergent saccade) or looming escapes.
 
-    python prey_sequence.py <screen root> <bouts.csv> <saccades.csv>   # tables relative to the root (or absolute)
+    python prey_sequence.py <prey|looming> <screen root> <bouts.csv> <saccades.csv>   # tables relative to the root (or absolute)
 
 finds the sequences in the tables, measures the traces (noise and artifacts) of those in the MAX_RECORDINGS recordings
-holding the best ones, writes them to prey_sequences.csv and draws the cleanest N_SHOWN in one grid,
-prey_sequences.pdf / .png.
+holding the best ones, writes them to <prey|looming>_sequences.csv and draws the cleanest N_SHOWN in one grid,
+<prey|looming>_sequences.pdf / .png.
 
 Megabouts results are read from the .npz, or from the old .pkl (in memory, nothing written) where not yet converted.
 
@@ -34,10 +34,11 @@ from BehaviorScreen.preprocessing.rig import SACCADE_NAMES
 CONVERGENT = {c for c, name in SACCADE_CLASS_NAMES.items() if "onvergent" in name and not name.startswith("Miniature")}
 DIVERGENT = {c for c, name in SACCADE_CLASS_NAMES.items() if name == "Divergent"}
 J_TURN = bouts_category_name.index("J_turn")
-PREY_EPOCH = r"prey capture (left|right)$"
+ESCAPES = {bouts_category_name.index(name) for name in ("short_latency_C_start", "long_latency_C_start")}
+PREY_EPOCH, LOOMING_EPOCH = r"prey capture (left|right)$", r"looming (left|right)$"
 LINES = ["WT"]  # searched lines; None for all
 MAX_SEQUENCE_S = 8.0
-MARGIN_S = (0.5, 1.0)  # shown before the stimulus onset and after the divergent saccade
+MARGIN_S = (0.5, 1.0)  # shown before the stimulus onset and after the divergent saccade (prey) or the escape (looming)
 MAX_ONSET_LAG_S = 3.0  # the convergent saccade at most this long after the prey stimulus onset
 N_SHOWN, N_COLUMNS = 20, 4
 MIN_PROBA = 0.5  # mean bout classification confidence
@@ -83,7 +84,7 @@ def load_npz_or_pickle(rec: Recording) -> MegaboutResults | None:
 overlay.load_megabout = load_npz_or_pickle  # what load_tracks calls
 
 
-def find(bouts_csv: Path, saccades_csv: Path) -> pd.DataFrame:
+def find_prey(bouts_csv: Path, saccades_csv: Path) -> pd.DataFrame:
     """
     Each convergent saccade in the first MAX_ONSET_LAG_S of a prey epoch (stimulus onset: epoch_s), followed within MAX_SEQUENCE_S by a divergent one with at least two J-turns
     between them, classified with a mean confidence of MIN_PROBA; the purest (every bout a J-turn) and shortest first.
@@ -113,6 +114,31 @@ def find(bouts_csv: Path, saccades_csv: Path) -> pd.DataFrame:
                     "mean_proba": between.proba.mean(), "sequence": " ".join(bouts_category_name_short[c] for c in between.category),
                 })
     return pd.DataFrame(rows).sort_values(["purity", "j_turns", "duration_s"], ascending=[False, False, True], ignore_index=True)
+
+
+def find_looming(bouts_csv: Path, saccades_csv: Path) -> pd.DataFrame:
+    """
+    The first escape (C-start classified with MIN_PROBA) of each looming epoch (stimulus onset: epoch_s), with the
+    bouts from the onset to it; the most confident first.
+    """
+    bouts = pd.read_csv(bouts_csv, low_memory=False)
+    bouts = bouts[bouts.epoch_name.astype(str).str.match(LOOMING_EPOCH) & (LINES is None or bouts.line.isin(LINES))]
+    bouts = bouts.assign(epoch_s=(bouts.time_start - bouts.trial_time).round(3)).sort_values("time_start")  # one key per epoch
+    escapes = bouts[bouts.category.isin(ESCAPES) & (bouts.proba >= MIN_PROBA)].groupby(["file", "epoch_s"]).head(1)
+    swims_of = dict(list(bouts.groupby(["file", "epoch_s"])))
+    rows = []
+    for e in tqdm(escapes.itertuples(), total=len(escapes), desc="Collecting escapes"):
+        before = swims_of[(e.file, e.epoch_s)]
+        before = before[before.time_start <= e.time_start]
+        rows.append({
+            "line": e.line, "condition": e.condition, "file": e.file, "epoch": e.epoch_name, "epoch_s": e.epoch_s,
+            "start_s": e.time_start, "stop_s": e.time_start, "latency_s": e.trial_time, "proba": e.proba,
+            "sequence": " ".join(bouts_category_name_short[c] for c in before.category),
+        })
+    return pd.DataFrame(rows).sort_values("proba", ascending=False, ignore_index=True)
+
+
+STIMULI = {"prey": (find_prey, ["purity", "j_turns"]), "looming": (find_looming, ["proba"])}  # how to find, then rank last
 
 
 def trace_quality(tracks: Tracks, start: float, stop: float) -> dict:
@@ -166,16 +192,17 @@ def measure(root: Path, candidates: pd.DataFrame, saccades: pd.DataFrame) -> tup
     return pd.DataFrame(rows).set_index("Index"), windows
 
 
-def rank(measured: pd.DataFrame) -> pd.DataFrame:
+def rank(measured: pd.DataFrame, last: list) -> pd.DataFrame:
     """
     The fewest artifacts first, then those with the eyes tracked (MIN_EYES_TRACKED), then the least noisy (the sum of
-    the tail and eye noise, each over its median), then the purest and longest sequences.
+    the tail and eye noise, each over its median), then the highest in the columns `last` (prey: the purest and longest
+    sequences; looming: the most confident escapes).
     """
     ranked = measured.assign(
         artifacts=measured.tail_artifacts + measured.eye_artifacts, eyes_lost=measured.eyes_tracked < MIN_EYES_TRACKED,
         noise=measured.tail_noise / measured.tail_noise.median() + measured.eye_noise / measured.eye_noise.median(),
     )
-    return ranked.sort_values(["artifacts", "eyes_lost", "noise", "purity", "j_turns"], ascending=[True, True, True, False, False])
+    return ranked.sort_values(["artifacts", "eyes_lost", "noise", *last], ascending=[True, True, True] + [False] * len(last))
 
 
 def bounds(candidate: tuple) -> tuple:
@@ -264,15 +291,16 @@ def plot_grid(candidates: pd.DataFrame, windows: dict) -> plt.Figure:
 
 
 if __name__ == "__main__":
-    root = Path(sys.argv[1])
-    bouts_csv, saccades_csv = (root / name for name in sys.argv[2:])
+    stimulus, root = sys.argv[1], Path(sys.argv[2])
+    find, last = STIMULI[stimulus]
+    bouts_csv, saccades_csv = (root / name for name in sys.argv[3:])
     candidates = find(bouts_csv, saccades_csv)
     measured, windows = measure(root, candidates, pd.read_csv(saccades_csv, low_memory=False))
-    ranked = rank(measured)
-    measured.to_csv("prey_sequences.csv", index=False)
+    ranked = rank(measured, last)
+    measured.to_csv(f"{stimulus}_sequences.csv", index=False)
     print(f"{(ranked.artifacts == 0).sum()} of the {len(measured)} measured sequences ({len(candidates)} found) have no artifact")
     print(ranked.head(N_SHOWN).to_string(index=False))
     fig = plot_grid(ranked.head(N_SHOWN), windows)
     for suffix in ("pdf", "png"):
-        fig.savefig(f"prey_sequences.{suffix}", dpi=300, bbox_inches="tight")
-    print("Saved prey_sequences.csv, prey_sequences.pdf and prey_sequences.png")
+        fig.savefig(f"{stimulus}_sequences.{suffix}", dpi=300, bbox_inches="tight")
+    print(f"Saved {stimulus}_sequences.csv, .pdf and .png")
