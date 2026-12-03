@@ -59,12 +59,16 @@ def fish_fano_factors(dataset: PointProcessDataset, min_trials: int = 3) -> np.n
 
 
 def by_activity(fish: pd.DataFrame) -> Dict[str, np.ndarray]:
-    """Median activity, Fano and share of empty trials of each N_ACTIVITY_BINS-th of the fish, quietest first."""
+    """
+    Median activity, Fano and share of empty trials of each activity decile of the fish (N_ACTIVITY_BINS groups,
+    ranked by their mean events per trial), quietest first; fish: about how many fish a decile holds.
+    """
     if len(fish) < N_ACTIVITY_BINS:
-        return {k: np.full(N_ACTIVITY_BINS, np.nan) for k in ("activity", "fano", "zero")}
+        return {**{k: np.full(N_ACTIVITY_BINS, np.nan) for k in ("activity", "fano", "zero")}, "fish": len(fish) // N_ACTIVITY_BINS}
     ordered = fish.sort_values("mean", kind="stable").reset_index(drop=True)
     groups = ordered.groupby(np.arange(len(ordered)) * N_ACTIVITY_BINS // len(ordered))
-    return {"activity": groups["mean"].median().to_numpy(), "fano": groups["fano"].median().to_numpy(), "zero": groups["zero"].mean().to_numpy()}
+    return {"activity": groups["mean"].median().to_numpy(), "fano": groups["fano"].median().to_numpy(), "zero": groups["zero"].mean().to_numpy(),
+            "fish": round(len(fish) / N_ACTIVITY_BINS)}
 
 
 def interval_frame(dataset: PointProcessDataset, taus: Dict[Tuple[int, int], List[Tuple[float, bool]]]) -> pd.DataFrame:

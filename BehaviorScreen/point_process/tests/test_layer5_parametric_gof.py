@@ -360,4 +360,11 @@ def test_dashboard_compares_fano_by_activity_with_replicates(rng_factory: RngFac
     fig, results = model.diagnose(dataset, gof_n_boot=5, gof_n_jobs=1)
     gof = results["parametric_gof"]
     assert {"fano_activity_rho", "quiet_zero_fraction"} <= set(gof["summary"]["statistic"])
-    assert len(gof["observed"]["by_activity"]["fano"]) == 10 and any("busiest" in ax.get_title(loc="left") for ax in fig.axes)
+    assert len(gof["observed"]["by_activity"]["fano"]) == 10 and any("activity decile" in ax.get_title(loc="left") for ax in fig.axes)
+
+
+def test_a_long_formula_wraps_at_its_top_level_separators_only() -> None:
+    from BehaviorScreen.point_process import diagnostics
+    piece = r"a = \left(b;\ c\right) + {d;\ e}" + "x" * 200
+    lines = diagnostics.wrapped_formula(f"${piece};\\ {piece};\\ f$").split("\n")
+    assert lines == [f"${piece};$", f"${piece};\\ f$"]

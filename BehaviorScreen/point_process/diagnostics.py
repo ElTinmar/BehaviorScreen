@@ -45,6 +45,26 @@ CHECK_LABELS = {
 }
 
 
+FORMULA_WIDTH = 260  # LaTeX characters per line of the dashboard's formula
+
+
+def wrapped_formula(latex: str) -> str:
+    """A $...$ formula on several lines of at most about FORMULA_WIDTH characters, broken at its top-level ";\\ " (outside braces and \\left...\\right)."""
+    pieces, depth, start, body = [], 0, 0, latex.strip("$")
+    for i, char in enumerate(body):
+        depth += {"{": 1, "}": -1}.get(char, 0) + body.startswith("\\left", i) - body.startswith("\\right", i)
+        if depth == 0 and body.startswith(";\\ ", i):
+            pieces.append(body[start:i + 1])
+            start = i + 3
+    lines: List[str] = []
+    for piece in pieces + [body[start:]]:
+        if lines and len(lines[-1]) + len(piece) <= FORMULA_WIDTH:
+            lines[-1] += r"\ " + piece
+        else:
+            lines.append(piece)
+    return "\n".join(f"${line}$" for line in lines)
+
+
 DASHBOARD_COLUMNS = 4  # every row of diagnose's dashboard: one question, at most this many panel widths
 
 
@@ -229,8 +249,9 @@ class DiagnosticsMixin:
 
     def plot_panel_fano_by_activity(self, gof: Dict[str, Any], ax: plt.Axes) -> None:
         """
-        Median Fano and share of trials without an event of each tenth of the fish, from the quietest to the busiest,
-        against replicates (each split by its own fish's activity); ticks: the data's median events per trial.
+        Median Fano and share of trials without an event of each activity decile of the fish (ranked by their mean
+        events per trial), against replicates (each split by its own fish's activity); ticks: the data's median events
+        per trial of each decile.
         """
         observed, x = gof["observed"]["by_activity"], np.arange(1, N_ACTIVITY_BINS + 1)
         ax_zero = ax.twinx()
@@ -246,9 +267,9 @@ class DiagnosticsMixin:
         ax_zero.set_ylim(0, None)
         handles = sum((a.get_legend_handles_labels()[0] for a in (ax, ax_zero)), [])
         ax.legend(handles=handles, loc="upper right", fontsize=8, frameon=False)
-        ax.set_title(f"Fish by activity, quietest to busiest tenth (bands: replicates)\n"
+        ax.set_title(f"Fish grouped by activity decile (≈{observed['fish']} fish each; bands: replicates)\n"
                      f"ρ(Fano, activity) {_p_value(gof, 'fano_activity_rho')}, empty trials of the quietest {_p_value(gof, 'quiet_zero_fraction')}")
-        _style(ax, "Median events per trial of the tenth", "Fano$_{trial}$")
+        _style(ax, "Fish activity decile: median events per trial", "Fano$_{trial}$")
 
     def plot_panel_ceiling(self, dataset: PointProcessDataset, ax: plt.Axes) -> None:
         """
@@ -385,7 +406,7 @@ class DiagnosticsMixin:
                 ax.set_title("")
                 ax.set_title(f"{next(letters)}. {title}", loc="left", fontsize=10, fontweight="bold")
                 column += span
-        fig.suptitle(self.latex_formula, fontsize=10)
+        fig.suptitle(wrapped_formula(self.latex_formula), fontsize=10)
         return fig, {"parametric_gof": gof, "residuals": residuals, "side_residuals": side_residuals,
                      "parameter_covariance": covariance, "parameter_correlation": correlation}
 
