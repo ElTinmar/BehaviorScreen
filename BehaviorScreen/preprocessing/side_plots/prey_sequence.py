@@ -1,18 +1,23 @@
 """
 One-off figure helper: prey capture sequences (convergent saccade, J-turns, divergent saccade).
 
-    python prey_sequence.py find <bouts.csv> <saccades.csv>                  # ranked candidates -> prey_sequences.csv
-    python prey_sequence.py plot <screen root> <saccades.csv> <line> <condition> <fish> <start_s> <stop_s>
+    python prey_sequence.py <screen root> <bouts.csv> <saccades.csv>   # tables relative to the root (or absolute)
+
+finds the sequences in the tables, measures the traces (noise and artifacts) of those in the MAX_RECORDINGS recordings
+holding the best ones, writes them to prey_sequences.csv and draws the cleanest N_SHOWN in one grid,
+prey_sequences.pdf / .png.
 
 The tables are the merged ones (line, condition, file / fish columns); times are seconds from the first video frame.
 """
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from megabouts.utils import bouts_category_color, bouts_category_name, bouts_category_name_short
+from tqdm import tqdm
 
 from BehaviorScreen.core import SACCADE_CLASS_COLORS, SACCADE_CLASS_NAMES
 from BehaviorScreen.preprocessing.load import Directories, find_files
@@ -26,20 +31,28 @@ J_TURN = bouts_category_name.index("J_turn")
 PREY_EPOCH = r"prey capture (left|right)$"
 MAX_SEQUENCE_S = 8.0
 MARGIN_S = (0.5, 1.0)  # shown before the convergent and after the divergent saccade
+N_SHOWN, N_COLUMNS = 20, 4
+MIN_PROBA = 0.5  # mean bout classification confidence
+MAX_RECORDINGS = 25  # loaded to measure traces, about a minute each
+MIN_EYES_TRACKED = 0.95  # share of the window's samples with both eyes above the saccade detection's likelihood
+TAIL_JUMP_DEG, EYE_JUMP_DEG = 10.0, 5.0  # a frame-to-frame step this large outside a bout / saccade is an artifact
+SACCADE_S = 0.1  # around a saccade onset, eye steps are movement, not noise
 EYE_COLORS = {"left": "#3c96f0", "right": "#f07846"}
 
 
 def find(bouts_csv: Path, saccades_csv: Path) -> pd.DataFrame:
     """
     Each convergent saccade in a prey epoch followed within MAX_SEQUENCE_S by a divergent one with at least two J-turns
-    between them; the purest (every bout a J-turn) and shortest first.
+    between them, classified with a mean confidence of MIN_PROBA; the purest (every bout a J-turn) and shortest first.
     """
-    bouts, saccades = pd.read_csv(bouts_csv), pd.read_csv(saccades_csv)
+    bouts, saccades = pd.read_csv(bouts_csv, low_memory=False), pd.read_csv(saccades_csv, low_memory=False)
+    swims_of = {fish: swims.sort_values("time_start") for fish, swims in bouts.groupby("file")}
     saccades = saccades.rename(columns={"fish": "file"}) if "file" not in saccades else saccades
     saccades = saccades[saccades.epoch_name.astype(str).str.match(PREY_EPOCH)]
     rows = []
-    for (line, condition, fish), events in saccades.groupby(["line", "condition", "file"]):
-        swims = bouts[bouts.file == fish].sort_values("time_start")
+    groups = saccades.groupby(["line", "condition", "file"])
+    for (line, condition, fish), events in tqdm(groups, total=groups.ngroups, desc="Searching recordings"):
+        swims = swims_of.get(fish, bouts.iloc[:0])
         onsets, clusters = events.onset_time_s.to_numpy(float), events.cluster.to_numpy(int)
         divergent = np.sort(onsets[np.isin(clusters, list(DIVERGENT))])
         for t0 in np.sort(onsets[np.isin(clusters, list(CONVERGENT))]):
@@ -48,7 +61,7 @@ def find(bouts_csv: Path, saccades_csv: Path) -> pd.DataFrame:
                 continue
             between = swims[(swims.time_start > t0) & (swims.time_start < after[0])]
             n_j = int((between.category == J_TURN).sum())
-            if n_j >= 2:
+            if n_j >= 2 and between.proba.mean() >= MIN_PROBA:
                 rows.append({
                     "line": line, "condition": condition, "file": fish, "start_s": t0, "stop_s": after[0],
                     "duration_s": after[0] - t0, "j_turns": n_j, "bouts": len(between), "purity": n_j / len(between),
@@ -57,59 +70,130 @@ def find(bouts_csv: Path, saccades_csv: Path) -> pd.DataFrame:
     return pd.DataFrame(rows).sort_values(["purity", "j_turns", "duration_s"], ascending=[False, False, True], ignore_index=True)
 
 
-def draw(tracks: Tracks, start: float, stop: float, title: str) -> plt.Figure:
+def trace_quality(tracks: Tracks, start: float, stop: float) -> dict:
+    """
+    Over the window, outside bouts (tail) and saccades (eyes): the median frame-to-frame step (noise, degrees) and the
+    steps of at least TAIL_JUMP_DEG / EYE_JUMP_DEG (artifacts); and the share of samples with both eyes tracked.
+    """
+    first, last = np.searchsorted(tracks.time_s, [start, stop])
+    in_bout = np.zeros(last - first, bool)
+    for b in tracks.bouts[(tracks.bouts.offset > first) & (tracks.bouts.onset < last)].itertuples():
+        in_bout[max(b.onset - first, 0):b.offset - first + 1] = True
+    t = tracks.time_s[first:last]
+    near_saccade = np.any(np.abs(t[:, None] - tracks.saccades.onset_s.to_numpy(float)[None, :]) < SACCADE_S, axis=1)
+    tail_step, tail_rest = np.abs(np.diff(tracks.tail_angle[first:last])), ~(in_bout[1:] | in_bout[:-1])
+    eye_ok = np.all([ok[first:last] for ok in tracks.eye_ok.values()], axis=0)
+    eye_rest = ~(near_saccade[1:] | near_saccade[:-1]) & eye_ok[1:] & eye_ok[:-1]
+    eye_steps = np.concatenate([np.abs(np.diff(angle[first:last]))[eye_rest] for angle in tracks.eye_angle.values()])
+    return {
+        "tail_noise": float(np.nanmedian(tail_step[tail_rest])), "tail_artifacts": int(np.sum(tail_step[tail_rest] >= TAIL_JUMP_DEG)),
+        "eye_noise": float(np.nanmedian(eye_steps)), "eye_artifacts": int(np.sum(eye_steps >= EYE_JUMP_DEG)),
+        "eyes_tracked": float(eye_ok.mean()),
+    }
+
+
+def window(tracks: Tracks, start: float, stop: float) -> Tracks:
+    """The tracks between start and stop only (bout frames counted from the window's first), to keep many in memory."""
+    first, last = np.searchsorted(tracks.time_s, [start, stop])
+    cut = lambda values: values[first:last]
+    bouts = tracks.bouts[(tracks.bouts.offset > first) & (tracks.bouts.onset < last)].copy()
+    bouts[["onset", "offset"]] = (bouts[["onset", "offset"]] - first).clip(0, last - first - 1)
+    return replace(tracks, time_s=cut(tracks.time_s), head=cut(tracks.head), tail=cut(tracks.tail), tail_angle=cut(tracks.tail_angle),
+                   online=cut(tracks.online), tracking_ok=cut(tracks.tracking_ok), bouts=bouts,
+                   eye_angle={k: cut(v) for k, v in tracks.eye_angle.items()}, eye_ok={k: cut(v) for k, v in tracks.eye_ok.items()},
+                   eyes={k: cut(v) for k, v in tracks.eyes.items()})
+
+
+def measure(root: Path, candidates: pd.DataFrame, saccades: pd.DataFrame) -> tuple:
+    """trace_quality of the candidates and their windowed tracks, in the MAX_RECORDINGS recordings of the best ones."""
+    rows, windows = [], {}
+    groups = list(candidates.groupby(["line", "condition", "file"], sort=False))[:MAX_RECORDINGS]
+    for (line, condition, fish), sequences in tqdm(groups, desc="Measuring recordings"):
+        tracks = recording_tracks(root, line, condition, fish, saccades)
+        for c in sequences.itertuples():
+            start, stop = c.start_s - MARGIN_S[0], c.stop_s + MARGIN_S[1]
+            row = {**c._asdict(), **trace_quality(tracks, start, stop)}
+            rows.append(row)
+            windows[c.Index] = window(tracks, start, stop)
+            tqdm.write(f"{fish} {c.start_s:.1f} s: {c.sequence} | tail noise {row['tail_noise']:.2f}°, {row['tail_artifacts']} artifacts | "
+                       f"eye noise {row['eye_noise']:.2f}°, {row['eye_artifacts']} artifacts, {row['eyes_tracked']:.0%} tracked")
+    return pd.DataFrame(rows).set_index("Index"), windows
+
+
+def rank(measured: pd.DataFrame) -> pd.DataFrame:
+    """
+    The fewest artifacts first, then those with the eyes tracked (MIN_EYES_TRACKED), then the least noisy (the sum of
+    the tail and eye noise, each over its median), then the purest and longest sequences.
+    """
+    ranked = measured.assign(
+        artifacts=measured.tail_artifacts + measured.eye_artifacts, eyes_lost=measured.eyes_tracked < MIN_EYES_TRACKED,
+        noise=measured.tail_noise / measured.tail_noise.median() + measured.eye_noise / measured.eye_noise.median(),
+    )
+    return ranked.sort_values(["artifacts", "eyes_lost", "noise", "purity", "j_turns"], ascending=[True, True, True, False, False])
+
+
+def draw(ax_tail: plt.Axes, ax_eyes: plt.Axes, tracks: Tracks, start: float, stop: float) -> None:
     """The tail angle over the two eye angles, with megabouts' bouts (shaded, named) and the classified saccades (lines)."""
     first, last = np.searchsorted(tracks.time_s, [start, stop])
     window = slice(first, last)
     t = tracks.time_s[window] - start
-    fig, (ax_tail, ax_eyes) = plt.subplots(2, 1, sharex=True, figsize=(7, 3.6), gridspec_kw={"height_ratios": [1, 1.2]})
-    ax_tail.plot(t, tracks.tail_angle[window], color="black", lw=0.8)
+    ax_tail.plot(t, tracks.tail_angle[window], color="black", lw=0.6)
     for b in tracks.bouts[(tracks.bouts.offset > first) & (tracks.bouts.onset < last)].itertuples():
         x0, x1 = tracks.time_s[b.onset] - start, tracks.time_s[min(b.offset, len(tracks.time_s) - 1)] - start
         ax_tail.axvspan(x0, x1, color=bouts_category_color[b.category], alpha=0.3, lw=0)
-        ax_tail.text(x0, 1.02, bouts_category_name_short[b.category], color=bouts_category_color[b.category], fontsize=7,
+        ax_tail.text(x0, 1.0, bouts_category_name_short[b.category], color=bouts_category_color[b.category], fontsize=5,
                      transform=ax_tail.get_xaxis_transform(), va="bottom")
     for side, angle in tracks.eye_angle.items():
-        ax_eyes.plot(t, np.where(tracks.eye_ok[side][window], angle[window], np.nan), color=EYE_COLORS[side], lw=0.9, label=f"{side} eye")
+        ax_eyes.plot(t, np.where(tracks.eye_ok[side][window], angle[window], np.nan), color=EYE_COLORS[side], lw=0.7)
     for s in tracks.saccades[(tracks.saccades.onset_s >= start) & (tracks.saccades.onset_s <= stop)].itertuples():
         color = SACCADE_CLASS_COLORS.get(int(s.cluster), "grey")
-        ax_eyes.axvline(s.onset_s - start, color=color, lw=1.2)
-        ax_eyes.text(s.onset_s - start, 1.02, SACCADE_NAMES.get(int(s.cluster), str(s.cluster)), color=color, fontsize=7,
+        ax_eyes.axvline(s.onset_s - start, color=color, lw=0.9)
+        ax_eyes.text(s.onset_s - start, 1.0, SACCADE_NAMES.get(int(s.cluster), str(s.cluster)), color=color, fontsize=5,
                      transform=ax_eyes.get_xaxis_transform(), va="bottom")
-    ax_tail.set_ylabel("tail angle (°)", fontsize=8)
-    ax_eyes.set_ylabel("eye angle (°)", fontsize=8)
-    ax_eyes.set_xlabel("time (s)", fontsize=8)
-    ax_eyes.legend(frameon=False, fontsize=7, loc="upper left", bbox_to_anchor=(1.0, 1.0))
     ax_eyes.set_xlim(0, stop - start)
     for ax in (ax_tail, ax_eyes):
         ax.spines[["top", "right"]].set_visible(False)
-        ax.tick_params(labelsize=7)
-    fig.suptitle(title, fontsize=8, y=1.0)
-    fig.tight_layout()
-    return fig
+        ax.tick_params(labelsize=5, length=2)
 
 
-def plot(root: Path, saccades_csv: Path, line: str, condition: str, fish: str, start: float, stop: float) -> Path:
+def recording_tracks(root: Path, line: str, condition: str, fish: str, saccades: pd.DataFrame) -> Tracks:
     folder = root / line / condition
     directories = Directories(folder, metadata="results", stimuli="results", tracking="results", full_tracking="lightning_pose",
                               eyes_tracking="lightning_pose", video="results", video_timestamp="results")
     files = [f for f in find_files(directories) if fish in f.metadata.stem]
     if len(files) != 1:
         raise FileNotFoundError(f"{len(files)} recordings match {fish!r} in {folder}")
-    tracks = load_tracks(Recording(files[0]), pd.read_csv(saccades_csv))
-    fig = draw(tracks, start - MARGIN_S[0], stop + MARGIN_S[1], f"{line} · {condition} · {fish} · {start:.1f}–{stop:.1f} s")
-    output = Path(f"prey_sequence_{fish}_{start:.1f}s")
-    for suffix in ("pdf", "png"):
-        fig.savefig(output.with_suffix(f".{suffix}"), dpi=300, bbox_inches="tight")
-    return output
+    return load_tracks(Recording(files[0]), saccades)
+
+
+def plot_grid(candidates: pd.DataFrame, windows: dict) -> plt.Figure:
+    """The candidates in a grid, ranked row by row: each a tail panel over an eye panel, titled with its rank and recording."""
+    n_rows = -(-len(candidates) // N_COLUMNS)
+    fig = plt.figure(figsize=(4.2 * N_COLUMNS, 2.6 * n_rows))
+    cells = np.atleast_1d(fig.subfigures(n_rows, N_COLUMNS, wspace=0.06, hspace=0.12)).ravel()
+    for rank, (c, cell) in enumerate(zip(candidates.itertuples(), cells), start=1):
+        ax_tail, ax_eyes = cell.subplots(2, 1, sharex=True, gridspec_kw={"height_ratios": [1, 1.2], "hspace": 0.35})
+        cell.subplots_adjust(top=0.8, bottom=0.15)
+        draw(ax_tail, ax_eyes, windows[c.Index], c.start_s - MARGIN_S[0], c.stop_s + MARGIN_S[1])
+        cell.suptitle(f"{rank}. {c.line} · {c.condition} · {c.start_s:.1f} s\n{c.file}", fontsize=6, y=0.99)
+        ax_tail.set_ylabel("tail (°)", fontsize=6)
+        ax_eyes.set_ylabel("eyes (°)", fontsize=6)
+        ax_eyes.set_xlabel("time (s)", fontsize=6)
+    handles = [plt.Line2D([], [], color=color, lw=1) for color in EYE_COLORS.values()]
+    fig.legend(handles, [f"{side} eye" for side in EYE_COLORS], frameon=False, fontsize=7, loc="upper center", bbox_to_anchor=(0.5, 0.0), ncol=2)
+    return fig
 
 
 if __name__ == "__main__":
-    command, *args = sys.argv[1:]
-    if command == "find":
-        candidates = find(Path(args[0]), Path(args[1]))
-        candidates.to_csv("prey_sequences.csv", index=False)
-        print(candidates.head(20).to_string())
-    else:
-        root, saccades_csv, line, condition, fish, start, stop = args
-        print(f"Saved {plot(Path(root), Path(saccades_csv), line, condition, fish, float(start), float(stop))}.pdf/.png")
+    root = Path(sys.argv[1])
+    bouts_csv, saccades_csv = (root / name for name in sys.argv[2:])
+    candidates = find(bouts_csv, saccades_csv)
+    measured, windows = measure(root, candidates, pd.read_csv(saccades_csv, low_memory=False))
+    ranked = rank(measured)
+    measured.to_csv("prey_sequences.csv", index=False)
+    print(f"{(ranked.artifacts == 0).sum()} of the {len(measured)} measured sequences ({len(candidates)} found) have no artifact")
+    print(ranked.head(N_SHOWN).to_string(index=False))
+    fig = plot_grid(ranked.head(N_SHOWN), windows)
+    for suffix in ("pdf", "png"):
+        fig.savefig(f"prey_sequences.{suffix}", dpi=300, bbox_inches="tight")
+    print("Saved prey_sequences.csv, prey_sequences.pdf and prey_sequences.png")
