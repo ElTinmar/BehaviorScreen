@@ -40,9 +40,12 @@ CHECK_LABELS = {
     "gap_q10": "Gap, 10th pct (s)",
     "gap_median": "Gap, median (s)",
     "median_fish_fano": "Median Fano$_{trial}$",
-    "fano_activity_rho": "Fano vs activity, Spearman ρ",
-    "quiet_zero_fraction": "Empty trials, quietest fish",
+    "fano_activity_rho": "Fano–activity ρ",
+    "quiet_zero_fraction": "Empty trials, quietest",
 }
+
+
+DASHBOARD_COLUMNS = 4  # every row of diagnose's dashboard: one question, at most this many panel widths
 
 
 def _percentiles(curves: Sequence[np.ndarray], ci: float) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -294,14 +297,14 @@ class DiagnosticsMixin:
 
     def plot_panel_parameter_correlation(self, correlation: np.ndarray, ax: plt.Axes) -> None:
         """Parameter correlation from the Hessian; parameters at a bound are marked."""
-        image = ax.imshow(correlation, cmap=DIVERGING, vmin=-1.0, vmax=1.0)
+        image = ax.imshow(correlation, cmap=DIVERGING, vmin=-1.0, vmax=1.0, aspect="auto")
         n = len(self.param_names)
         ax.set_xticks(np.arange(n), self.param_names, rotation=45, ha="right", fontsize=8)
         ax.set_yticks(np.arange(n), self.param_names, fontsize=8)
         for i in range(n):
             for j in range(n):
                 value = correlation[i, j]
-                ax.text(j, i, f"{value:.2f}" if np.isfinite(value) else "bound", ha="center", va="center", fontsize=7,
+                ax.text(j, i, f"{value:.2f}" if np.isfinite(value) else "bound", ha="center", va="center", fontsize=min(7.0, 110 / n),
                         color="white" if np.isfinite(value) and abs(value) > 0.6 else "black")
         ax.set_title("Parameter correlation")
         ax.figure.colorbar(image, ax=ax, label="Correlation")
@@ -346,41 +349,43 @@ class DiagnosticsMixin:
         covariance = self.estimate_parameter_covariance(dataset, eps=eps)
         correlation = correlation_from_covariance(covariance)
 
-        panels: List[Callable[[plt.Axes], None]] = [
-            lambda ax: self.plot_panel_calibration(gof, ax),
-            lambda ax: self.plot_panel_checks(gof, ax),
-            lambda ax: self.plot_panel_localization(gof, "trial_block", "Calibration by trial block", ax),
+        Panel = Tuple[Callable[[plt.Axes], None], int]  # how to draw it, how many columns it spans
+        timing: List[Panel] = [(lambda ax: self.plot_panel_localization(gof, "trial_block", "Calibration by trial block", ax), 1)]
+        timing += [(lambda ax: self.plot_panel_first_event_survival(dataset, gof, ax), 1)] if self.is_survival else [
+            (lambda ax: self.plot_panel_localization(gof, "time_in_trial", "Calibration by interval start", ax), 1),
+            (lambda ax: self.plot_panel_localization(gof, "event_order", "Calibration by event order", ax), 1),
+            (lambda ax: self.plot_panel_post_event_gaps(gof, ax), 1),
         ]
-        if self.is_survival:
-            panels.append(lambda ax: self.plot_panel_first_event_survival(dataset, gof, ax))
-        else:
-            panels += [
-                lambda ax: self.plot_panel_localization(gof, "time_in_trial", "Calibration by interval start", ax),
-                lambda ax: self.plot_panel_localization(gof, "event_order", "Calibration by event order", ax),
-                lambda ax: self.plot_panel_post_event_gaps(gof, ax),
-                lambda ax: self.plot_panel_interval_acf(gof, ax),
-            ]
-        panels += [
-            lambda ax: self.plot_panel_residual_surface(dataset, residuals, ax, label=", both sides" if sides else ""),
-            *[lambda ax, name=name: self.plot_panel_residual_surface(dataset, side_residuals[name], ax, label=f", {name}")
-              for name in side_residuals],
-            lambda ax: self.plot_panel_stream_counts(gof, ax),
-            lambda ax: self.plot_panel_fish_totals(gof, ax),
-            *([] if self.is_survival else [lambda ax: self.plot_panel_fish_fano(gof, ax), lambda ax: self.plot_panel_fano_by_activity(gof, ax)]),
-            *([lambda ax: self.plot_panel_ceiling(dataset, ax)] if getattr(self, "ceiling", False) else []),
-            lambda ax: self.plot_panel_parameter_correlation(correlation, ax),
+        rows: List[Tuple[str, List[Panel]]] = [
+            ("Does it fit overall?", [(lambda ax: self.plot_panel_calibration(gof, ax), 1), (lambda ax: self.plot_panel_checks(gof, ax), 1),
+                                      (lambda ax: self.plot_panel_parameter_correlation(correlation, ax), 2)]),
+            ("Where does the timing miss?", timing),
+            ("History and time course", [
+                *([] if self.is_survival else [(lambda ax: self.plot_panel_interval_acf(gof, ax), 1)]),
+                (lambda ax: self.plot_panel_residual_surface(dataset, residuals, ax, label=", both sides" if sides else ""), 1),
+                *[(lambda ax, name=name: self.plot_panel_residual_surface(dataset, side_residuals[name], ax, label=f", {name}"), 1)
+                  for name in side_residuals],
+            ]),
+            ("Variation across trials and fish", [
+                (lambda ax: self.plot_panel_stream_counts(gof, ax), 1), (lambda ax: self.plot_panel_fish_totals(gof, ax), 1),
+                *([] if self.is_survival else [(lambda ax: self.plot_panel_fish_fano(gof, ax), 1), (lambda ax: self.plot_panel_fano_by_activity(gof, ax), 1)]),
+            ]),
+            ("The model's own pieces", [(lambda ax: self.plot_panel_ceiling(dataset, ax), 1)] if getattr(self, "ceiling", False) else []),
         ]
-
-        n_rows = (len(panels) + 1) // 2
-        fig, axes = plt.subplots(n_rows, 2, figsize=(14, 4.6 * n_rows), layout="constrained")
-        for letter, draw, ax in zip(string.ascii_uppercase, panels, axes.flat):
-            draw(ax)
-            title = ax.get_title()
-            ax.set_title("")
-            ax.set_title(f"{letter}. {title}", loc="left", fontsize=10, fontweight="bold")
-        for ax in axes.flat[len(panels):]:
-            ax.axis("off")
-        fig.suptitle(self.latex_formula, fontsize=13)
+        rows = [row for row in rows if row[1]]
+        fig = plt.figure(figsize=(5.5 * DASHBOARD_COLUMNS, 5.2 * len(rows)), layout="constrained")
+        letters = iter(string.ascii_uppercase)
+        for subfigure, (question, panels) in zip(np.atleast_1d(fig.subfigures(len(rows), 1)), rows):
+            subfigure.suptitle(question, x=0.0, ha="left", fontsize=12, color=INK, fontstyle="italic")
+            grid, column = subfigure.add_gridspec(1, DASHBOARD_COLUMNS), 0
+            for draw, span in panels:
+                ax = subfigure.add_subplot(grid[0, column : column + span])
+                draw(ax)
+                title = ax.get_title()
+                ax.set_title("")
+                ax.set_title(f"{next(letters)}. {title}", loc="left", fontsize=10, fontweight="bold")
+                column += span
+        fig.suptitle(self.latex_formula, fontsize=10)
         return fig, {"parametric_gof": gof, "residuals": residuals, "side_residuals": side_residuals,
                      "parameter_covariance": covariance, "parameter_correlation": correlation}
 
