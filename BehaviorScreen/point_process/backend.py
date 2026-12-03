@@ -3,6 +3,7 @@ NumPy or JAX. Kernels are written once against `xp`, whose functions run in JAX 
 any argument is a JAX array (inside a traced likelihood) and in NumPy otherwise
 (simulation, plots). Likelihoods are JAX functions of parameters and `Arrays`.
 """
+import logging
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Dict, Hashable, Tuple
@@ -10,6 +11,8 @@ from typing import Any, Callable, Dict, Hashable, Tuple
 import jax
 
 jax.config.update("jax_enable_x64", True)
+# without a CUDA jaxlib (on the workstation) JAX runs on the CPU: no warning about it in every process
+logging.getLogger("jax._src.xla_bridge").addFilter(lambda record: "CUDA-enabled jaxlib is not installed" not in record.getMessage())
 import jax.numpy as jnp  # noqa: E402
 import jax.scipy.special as jsp  # noqa: E402
 import numpy as np  # noqa: E402
