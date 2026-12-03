@@ -4,28 +4,15 @@
 from __future__ import annotations
 
 import argparse
-import pickle
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, NamedTuple
 
 import numpy as np
 import pandas as pd
 from tqdm import tqdm
 
-from megabouts.classification.classification import TailBouts
 from megabouts.pipeline import FullTrackingPipeline
-from megabouts.pipeline.freely_swimming_pipeline import (
-    EthogramFullTracking,
-)
-from megabouts.preprocessing.tail_preprocessing import (
-    TailPreprocessingResult,
-)
-from megabouts.preprocessing.traj_preprocessing import (
-    TrajPreprocessingResult,
-)
-from megabouts.segmentation.segmentation import (
-    SegmentationResult,
-)
 from megabouts.tracking_data import (
     FullTrackingData,
     TrackingConfig,
@@ -38,15 +25,69 @@ from BehaviorScreen.preprocessing.rig import bout_direction
 from BehaviorScreen.preprocessing.recording import Recording
 
 
+PARTS = ("bouts", "segments", "tail", "traj")
+
+
+def plain(result: Any) -> SimpleNamespace:
+    """
+    A Megabouts result object as nested namespaces of arrays: all its attributes, its configuration included, but its
+    DataFrames, which Megabouts builds from those arrays.
+    """
+    return SimpleNamespace(**{
+        name: plain(value) if hasattr(value, "__dict__") else np.asarray(value)
+        for name, value in vars(result).items() if value is not None and not isinstance(value, pd.DataFrame)
+    })
+
+
+def flatten(values: SimpleNamespace, prefix: str) -> dict[str, np.ndarray]:
+    """{"bouts.onset": ..., "segments.config.threshold": ...}"""
+    flat = {}
+    for name, value in vars(values).items():
+        flat |= flatten(value, f"{prefix}{name}.") if isinstance(value, SimpleNamespace) else {f"{prefix}{name}": value}
+    return flat
+
+
+def nested(flat: dict[str, np.ndarray]) -> SimpleNamespace:
+    root = SimpleNamespace()
+    for key, value in flat.items():
+        *path, name = key.split(".")
+        node = root
+        for part in path:
+            node = vars(node).setdefault(part, SimpleNamespace())
+        setattr(node, name, value)
+    return root
+
+
 class MegaboutResults(NamedTuple):
-    """Outputs returned by the Megabouts full-tracking pipeline."""
+    """
+    A Megabouts full-tracking run, everything it returns as plain arrays (bouts, segments with their configuration,
+    tail and trajectory preprocessing; the ethogram is a table Megabouts builds from those): saved as one .npz per fish,
+    which loads without Megabouts' or BehaviorScreen's classes.
+    """
 
     timestamp: np.ndarray
-    ethogram: EthogramFullTracking
-    bouts: TailBouts
-    segments: SegmentationResult
-    tail: TailPreprocessingResult
-    traj: TrajPreprocessingResult
+    bouts: SimpleNamespace
+    segments: SimpleNamespace
+    tail: SimpleNamespace
+    traj: SimpleNamespace
+
+    @classmethod
+    def of(cls, timestamp: np.ndarray, bouts: Any, segments: Any, tail: Any, traj: Any) -> MegaboutResults:
+        """From Megabouts' own results (TailBouts, SegmentationResult, TailPreprocessingResult, TrajPreprocessingResult)."""
+        return cls(np.asarray(timestamp), *(plain(part) for part in (bouts, segments, tail, traj)))
+
+    def save(self, path: Path) -> None:
+        arrays = {"timestamp": self.timestamp} | {k: v for part in PARTS for k, v in flatten(getattr(self, part), f"{part}.").items()}
+        if objects := [key for key, value in arrays.items() if value.dtype == object]:
+            raise TypeError(f"not plain arrays, would need pickle: {objects}")
+        with path.open("wb") as f:
+            np.savez_compressed(f, **arrays)
+
+    @classmethod
+    def load(cls, path: Path) -> MegaboutResults:
+        with np.load(path) as arrays:
+            saved = nested({key: arrays[key] for key in arrays.files})
+        return cls(saved.timestamp, *(getattr(saved, part) for part in PARTS))
 
 
 def full_tracking_data_from_lp(
@@ -97,22 +138,8 @@ def megabout_fulltracking_pipeline(
 
     tracking_data = full_tracking_data_from_lp(rec.pose, 1.0 / rec.pix_per_mm)
 
-    (
-        ethogram,
-        bouts,
-        segments,
-        tail,
-        trajectory,
-    ) = pipeline.run(tracking_data)
-
-    return MegaboutResults(
-        timestamp=rec.frame_time_ns[: len(rec.pose)],
-        ethogram=ethogram,
-        bouts=bouts,
-        segments=segments,
-        tail=tail,
-        traj=trajectory,
-    )
+    _, bouts, segments, tail, trajectory = pipeline.run(tracking_data)
+    return MegaboutResults.of(rec.frame_time_ns[: len(rec.pose)], bouts, segments, tail, trajectory)
 
 
 def normalize_rows(
@@ -211,7 +238,7 @@ def get_bout_metrics(rec: Recording, megabout: MegaboutResults) -> list[dict[str
     )
     onsets = np.asarray(bouts.onset, dtype=int)[:n_bouts]
     offsets = np.asarray(bouts.offset, dtype=int)[:n_bouts]
-    # rec's clock, not megabout.timestamp: a .pkl may predate trimming of untimed trailing frames
+    # rec's clock, not megabout.timestamp: a saved result may predate trimming of untimed trailing frames
     frame_time = rec.frame_time_ns[: len(rec.pose)]
 
     valid = (onsets >= 0) & (offsets > onsets) & (offsets < len(frame_time))
@@ -287,13 +314,13 @@ STAGES = ("detect", "augment")
 
 
 def megabout_path(rec: Recording) -> Path:
-    return rec.files.metadata.with_suffix(".pkl")
+    return rec.files.metadata.with_suffix(".npz")
 
 
 def detect_bouts(rec: Recording) -> MegaboutResults:
     """Run Megabouts (segmentation + classification) and save the result next to the metadata."""
     megabout = megabout_fulltracking_pipeline(rec)
-    write_complete(megabout_path(rec), lambda partial: partial.write_bytes(pickle.dumps(megabout)))
+    write_complete(megabout_path(rec), megabout.save)
     return megabout
 
 
@@ -307,8 +334,7 @@ def load_megabout(rec: Recording) -> MegaboutResults | None:
         print(f"[detect] {rec.name}: no {path.name}")
         return None
 
-    with path.open("rb") as input_file:
-        megabout = pickle.load(input_file)
+    megabout = MegaboutResults.load(path)
     clock = rec.frame_time_ns
     n = min(len(megabout.timestamp), len(clock))
     if not np.array_equal(np.asarray(megabout.timestamp[:n], dtype=np.int64), clock[:n]):
@@ -334,9 +360,9 @@ def build_parser() -> argparse.ArgumentParser:
         choices=STAGES,
         default="detect",
         help=(
-            "detect: run Megabouts, save one .pkl per fish, then build the table. "
-            "augment: rebuild the table from the saved .pkl files, running "
-            "Megabouts only for fish whose .pkl is missing or out of date. "
+            "detect: run Megabouts, save one .npz per fish, then build the table. "
+            "augment: rebuild the table from the saved .npz files, running "
+            "Megabouts only for fish whose .npz is missing or out of date. "
             "Default: %(default)s"
         ),
     )
@@ -376,11 +402,11 @@ def run_megabouts(
     Stages, as in saccades.run_analysis:
 
     detect
-        Megabouts segmentation and classification, saved as one .pkl per
+        Megabouts segmentation and classification, saved as one .npz per
         fish, then augment.
     augment
-        bouts.csv from the saved .pkl files: kinematics, laterality,
-        tracking quality and trial/stimulus/well context. Fish whose .pkl is
+        bouts.csv from the saved .npz files: kinematics, laterality,
+        tracking quality and trial/stimulus/well context. Fish whose .npz is
         missing or out of date are detected first.
     """
     if start_stage not in STAGES:

@@ -139,7 +139,7 @@ def checks(tab: str, root: Path, v: Dict[str, str]) -> Tuple[List[str], Dict[str
     """(recordings, inputs, outputs, other columns) of a tab; v: option values by dest (the overlay's for Overlay)."""
     if tab == "Overlay":  # optional layers as other columns: the overlay draws what exists
         metadata, pose = root / v["metadata"], root / v["lightning_pose"]
-        other = {"eye pose": has(pose, lightningpose_eyes_filename_regexp), "megabouts": exists(f"{metadata}/{{}}.pkl")}
+        other = {"eye pose": has(pose, lightningpose_eyes_filename_regexp), "megabouts": exists(f"{metadata}/{{}}.npz")}
         if v["saccades"]:
             other["in saccade table"] = member(root / v["saccades"], "fish")
         inputs = {"video": has(root / v["video"], video_filename_regexp), "pose": has(pose, lightningpose_full_filename_regexp)}
@@ -155,7 +155,7 @@ def checks(tab: str, root: Path, v: Dict[str, str]) -> Tuple[List[str], Dict[str
     if tab == "Quality control":
         return animals, {"pose": has_pose}, {"valid trials": member(root / v["valid_trials_csv"], "file")}, {"excluded": member(root / v["qc_csv"], "file")}
     if tab == "Bouts":
-        return animals, {"pose": has_pose}, {"megabouts": exists(f"{results}/{{}}.pkl"), "in bouts table": member(root / v["bouts_csv"], "file")}, {}
+        return animals, {"pose": has_pose}, {"megabouts": exists(f"{results}/{{}}.npz"), "in bouts table": member(root / v["bouts_csv"], "file")}, {}
     if tab == "Saccades":
         return animals, {"eye pose": has_eye_pose}, {"in saccade table": member(root / SACCADES_CSV, "fish")}, {}
     return [], {}, {}, {}
