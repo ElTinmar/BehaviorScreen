@@ -214,6 +214,8 @@ def draw(
     for ax in (ax_tail, ax_eyes):
         ax.axvline(epoch_s - start, color="black", lw=0.8, ls="--")
     up = (tail_left > 0) == epoch.endswith("left")
+    for y, side in ((1.0, "L" if tail_left > 0 else "R"), (0.0, "R" if tail_left > 0 else "L")):
+        ax_tail.text(1.01, y, side, fontsize=5.5, ha="left", va="center", transform=ax_tail.transAxes)
     ax_tail.axvspan(epoch_s - start, min(epoch_stop_s, stop) - start, *((1.01, 1.04) if up else (-0.07, -0.04)), color="0.2", lw=0, clip_on=False)
     ax_tail.text(epoch_s - start, 1.2, epoch, fontsize=5.5, ha="center", va="bottom", transform=ax_tail.get_xaxis_transform())
     ax_eyes.set_xlim(0, stop - start)
