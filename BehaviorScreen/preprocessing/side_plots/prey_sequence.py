@@ -37,7 +37,8 @@ J_TURN = bouts_category_name.index("J_turn")
 PREY_EPOCH = r"prey capture (left|right)$"
 LINES = ["WT"]  # searched lines; None for all
 MAX_SEQUENCE_S = 8.0
-MARGIN_S = (0.5, 1.0)  # shown before the convergent and after the divergent saccade
+MARGIN_S = (0.5, 1.0)  # shown before the stimulus onset and after the divergent saccade
+MAX_ONSET_LAG_S = 3.0  # the convergent saccade at most this long after the prey stimulus onset
 N_SHOWN, N_COLUMNS = 20, 4
 MIN_PROBA = 0.5  # mean bout classification confidence
 MAX_RECORDINGS = 5  # loaded to measure traces, about a minute each
@@ -84,7 +85,7 @@ overlay.load_megabout = load_npz_or_pickle  # what load_tracks calls
 
 def find(bouts_csv: Path, saccades_csv: Path) -> pd.DataFrame:
     """
-    Each convergent saccade in a prey epoch followed within MAX_SEQUENCE_S by a divergent one with at least two J-turns
+    Each convergent saccade in the first MAX_ONSET_LAG_S of a prey epoch (stimulus onset: epoch_s), followed within MAX_SEQUENCE_S by a divergent one with at least two J-turns
     between them, classified with a mean confidence of MIN_PROBA; the purest (every bout a J-turn) and shortest first.
     """
     bouts, saccades = pd.read_csv(bouts_csv, low_memory=False), pd.read_csv(saccades_csv, low_memory=False)
@@ -95,9 +96,11 @@ def find(bouts_csv: Path, saccades_csv: Path) -> pd.DataFrame:
     groups = saccades.groupby(["line", "condition", "file"])
     for (line, condition, fish), events in tqdm(groups, total=groups.ngroups, desc="Searching recordings"):
         swims = swims_of.get(fish, bouts.iloc[:0])
+        events = events.sort_values("onset_time_s")
         onsets, clusters = events.onset_time_s.to_numpy(float), events.cluster.to_numpy(int)
-        divergent = np.sort(onsets[np.isin(clusters, list(DIVERGENT))])
-        for t0 in np.sort(onsets[np.isin(clusters, list(CONVERGENT))]):
+        divergent = onsets[np.isin(clusters, list(DIVERGENT))]
+        early = events[np.isin(clusters, list(CONVERGENT)) & (events.trial_time <= MAX_ONSET_LAG_S)]
+        for t0, lag, epoch in zip(early.onset_time_s, early.trial_time, early.epoch_name):
             after = divergent[(divergent > t0) & (divergent < t0 + MAX_SEQUENCE_S)]
             if not len(after):
                 continue
@@ -105,7 +108,7 @@ def find(bouts_csv: Path, saccades_csv: Path) -> pd.DataFrame:
             n_j = int((between.category == J_TURN).sum())
             if n_j >= 2 and between.proba.mean() >= MIN_PROBA:
                 rows.append({
-                    "line": line, "condition": condition, "file": fish, "start_s": t0, "stop_s": after[0],
+                    "line": line, "condition": condition, "file": fish, "epoch": epoch, "epoch_s": t0 - lag, "start_s": t0, "stop_s": after[0],
                     "duration_s": after[0] - t0, "j_turns": n_j, "bouts": len(between), "purity": n_j / len(between),
                     "mean_proba": between.proba.mean(), "sequence": " ".join(bouts_category_name_short[c] for c in between.category),
                 })
@@ -153,7 +156,7 @@ def measure(root: Path, candidates: pd.DataFrame, saccades: pd.DataFrame) -> tup
     for (line, condition, fish), sequences in tqdm(groups, desc="Measuring recordings"):
         tracks = recording_tracks(root, line, condition, fish, saccades)
         for c in sequences.itertuples():
-            start, stop = c.start_s - MARGIN_S[0], c.stop_s + MARGIN_S[1]
+            start, stop = bounds(c)
             row = {**c._asdict(), **trace_quality(tracks, start, stop)}
             rows.append(row)
             windows[c.Index] = window(tracks, start, stop)
@@ -174,10 +177,15 @@ def rank(measured: pd.DataFrame) -> pd.DataFrame:
     return ranked.sort_values(["artifacts", "eyes_lost", "noise", "purity", "j_turns"], ascending=[True, True, True, False, False])
 
 
-def draw(ax_tail: plt.Axes, ax_eyes: plt.Axes, tracks: Tracks, start: float, stop: float) -> None:
+def bounds(candidate: tuple) -> tuple:
+    """The window shown: from MARGIN_S before the stimulus onset to MARGIN_S after the divergent saccade."""
+    return candidate.epoch_s - MARGIN_S[0], candidate.stop_s + MARGIN_S[1]
+
+
+def draw(ax_tail: plt.Axes, ax_eyes: plt.Axes, tracks: Tracks, start: float, stop: float, epoch: str, epoch_s: float) -> None:
     """
     The tail angle over the two eye angles, with megabouts' bouts (shaded, named, their classification probability as a
-    bar below, as in the overlay) and the classified saccades (lines).
+    bar below, as in the overlay), the classified saccades (lines) and the stimulus onset (dashed, named on top).
     """
     first, last = np.searchsorted(tracks.time_s, [start, stop])
     window = slice(first, last)
@@ -198,6 +206,9 @@ def draw(ax_tail: plt.Axes, ax_eyes: plt.Axes, tracks: Tracks, start: float, sto
         name = " ".join(SHORT_WORDS.get(w, w) for w in SACCADE_NAMES.get(int(s.cluster), str(s.cluster)).split())
         ax_eyes.text(s.onset_s - start, 0.5, name, color=color, fontsize=5, rotation=90, ha="right", va="center",
                      transform=ax_eyes.get_xaxis_transform())
+    for ax in (ax_tail, ax_eyes):
+        ax.axvline(epoch_s - start, color="black", lw=0.8, ls="--")
+    ax_tail.text(epoch_s - start, 1.2, epoch, fontsize=5.5, ha="center", va="bottom", transform=ax_tail.get_xaxis_transform())
     ax_eyes.set_xlim(0, stop - start)
     for ax in (ax_tail, ax_eyes):
         ax.spines[["top", "right"]].set_visible(False)
@@ -224,8 +235,8 @@ def plot_grid(candidates: pd.DataFrame, windows: dict) -> plt.Figure:
     cells = np.atleast_1d(fig.subfigures(n_rows, N_COLUMNS, wspace=0.06, hspace=0.12)).ravel()
     for rank, (c, cell) in enumerate(zip(candidates.itertuples(), cells), start=1):
         ax_tail, ax_eyes = cell.subplots(2, 1, sharex=True, gridspec_kw={"height_ratios": [1, 1.2], "hspace": 0.35})
-        cell.subplots_adjust(top=0.8, bottom=0.15)
-        draw(ax_tail, ax_eyes, windows[c.Index], c.start_s - MARGIN_S[0], c.stop_s + MARGIN_S[1])
+        cell.subplots_adjust(top=0.74, bottom=0.15)
+        draw(ax_tail, ax_eyes, windows[c.Index], *bounds(c), c.epoch, c.epoch_s)
         cell.suptitle(f"{rank}. {c.line} · {c.condition} · {c.start_s:.1f} s\n{c.file}", fontsize=6, y=0.99)
         ax_tail.set_ylabel("tail (°)", fontsize=6)
         ax_eyes.set_ylabel("eyes (°)", fontsize=6)
