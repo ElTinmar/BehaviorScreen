@@ -1,7 +1,7 @@
 """
 One-off figure helper: prey capture sequences (convergent saccade, J-turns, divergent saccade) or looming escapes.
 
-    python prey_sequence.py <prey|looming> <screen root> <bouts.csv> <saccades.csv>   # tables relative to the root (or absolute)
+    python behavior_sequences.py <prey|looming> <screen root> <bouts.csv> <saccades.csv>   # tables relative to the root (or absolute)
 
 finds the sequences in the tables, measures the traces (noise and artifacts) of those in the MAX_RECORDINGS recordings
 holding the best ones, writes them to <prey|looming>_sequences.csv and draws the cleanest N_SHOWN in one grid,
