@@ -260,7 +260,7 @@ FOLDER_TOKENS = [
     (r"LognormalSideMixedEffects", "side_lngain"), (r"LognormalMixedEffects", "lngain"),
     (r"BaselineOnly", "baseline_gain"), (r"\+Trial", "trial"), (r"\+Hour", "hour"), (r"SidedSurvival", "sided_survival"),
     (r"(?<!Sided)Survival ", "survival"), (r"Renewal", "renewal"), (r"Hawkes", "hawkes"),
-    (r"Saturating", "sat"), (r"× gains", "gb"),
+    (r"Saturating", "sat"),
 ]
 
 

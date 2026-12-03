@@ -1,6 +1,6 @@
 from collections import defaultdict
 from dataclasses import dataclass
-from typing import Any, ClassVar, Dict, List, Optional, Tuple, Union
+from typing import ClassVar, Dict, List, Optional, Tuple, Union
 
 import jax
 import numpy as np
@@ -293,9 +293,6 @@ class RenewalKernelFactory:
         )
 
 
-BURSTS_GAINED = " × gains"  # in the name of a renewal process whose bursts follow the gains
-
-
 class RenewalProcess(PointProcess):
     """
     Modulated renewal process: a rate kernel of time in trial and trial number
@@ -310,7 +307,7 @@ class RenewalProcess(PointProcess):
     (an absolute rate, e.g. RenewalKernelFactory.burst_excitation), bursts of the
     selected bouts such as hunting sequences of J-turns. Each is absent before the
     first bout or event of a trial. A fish gain scales kernel only
-    (gain_scales_drive_only when there is an excitation), or, gained_bursts, the bursts too.
+    (gain_scales_drive_only when there is an excitation).
     """
 
     _CHUNK: ClassVar[int] = 8192 #65536
@@ -323,13 +320,12 @@ class RenewalProcess(PointProcess):
         renewal_kernel: RenewalKernel,
         excitation: Optional[RenewalKernel] = None,
         integration_dt: float = 0.02,
-        gained_bursts: bool = False,
     ) -> None:
         super().__init__(integration_dt)
-        self.kernel, self.renewal_kernel, self.excitation, self.gained_bursts = kernel, renewal_kernel, excitation, gained_bursts
+        self.kernel, self.renewal_kernel, self.excitation = kernel, renewal_kernel, excitation
         parts = [kernel, renewal_kernel] + ([excitation] if excitation is not None else [])
         self.name = f"Renewal rate: {kernel.name}, history: {renewal_kernel.name}" + (
-            f", events: {excitation.name}{BURSTS_GAINED if gained_bursts else ''}" if excitation is not None else ""
+            f", events: {excitation.name}" if excitation is not None else ""
         )
         self.latex_formula = self.latex_with_gain("")
         self.initial_guesses = sum((list(p.initial_guesses) for p in parts), [])
@@ -341,8 +337,6 @@ class RenewalProcess(PointProcess):
         rhs = lambda k: k.latex_formula.strip("$").split("=", 1)[-1].strip()
         if self._relative:
             total = rf"\lambda = \rho(\Delta t_b)\,\lambda_{{stim}}\,({gain or 1} + E(\Delta t_e))"
-            if self.gained_bursts:
-                total = rf"\lambda = \rho(\Delta t_b)\,{gain}\lambda_{{stim}}\,(1 + E(\Delta t_e))"
         else:
             excitation = r" + E(\Delta t_e)" if self.excitation is not None else ""
             total = rf"\lambda = \rho(\Delta t_b)\,({gain}\lambda_{{stim}}{excitation})"
@@ -362,10 +356,6 @@ class RenewalProcess(PointProcess):
     def gain_scales_drive_only(self) -> bool:
         """A fish gain scales the stimulus-driven rate, not the bursts: not a gain on the whole intensity."""
         return self.excitation is not None
-
-    def gained(self, drive: Any, burst: Any) -> Tuple[Any, Any]:
-        """Driven and burst parts as the gain sees them: with gained_bursts, all of it driven."""
-        return (drive + burst, 0 * burst) if self.gained_bursts else (drive, burst)
 
     @property
     def _relative(self) -> bool:
@@ -572,8 +562,8 @@ class RenewalProcess(PointProcess):
             ("renewal_grid", self.integration_dt, self.excitation is not None), lambda: self._dataset_grid(dataset)
         )
         shape = (dataset.num_fish, dataset.num_trials)
-        drive_exposure, burst_exposure = self.gained(*self._exposures(dataset, grid, params, "stream", shape[0] * shape[1]))
-        return (*self.gained(*self._event_rates(grid, params)), grid["event_stream"], drive_exposure.reshape(shape), burst_exposure.reshape(shape))
+        drive_exposure, burst_exposure = self._exposures(dataset, grid, params, "stream", shape[0] * shape[1])
+        return (*self._event_rates(grid, params), grid["event_stream"], drive_exposure.reshape(shape), burst_exposure.reshape(shape))
 
     def interval_drive_terms(self, dataset: PointProcessDataset) -> Tuple[np.ndarray, ...]:
         """
@@ -584,10 +574,10 @@ class RenewalProcess(PointProcess):
         self._require_fitted()
         grid = self._dataset_grid(dataset)
         stream = grid["interval_stream"]
-        drive, burst = self.gained(*self._exposures(dataset, grid, self.params_, "interval", len(stream)))
+        drive, burst = self._exposures(dataset, grid, self.params_, "interval", len(stream))
         censored = np.append(stream[1:] != stream[:-1], True)
         drive_rates, burst_rates = np.zeros(len(stream)), np.zeros(len(stream))
-        drive_rates[~censored], burst_rates[~censored] = self.gained(*self._event_rates(grid, self.params_))
+        drive_rates[~censored], burst_rates[~censored] = self._event_rates(grid, self.params_)
         return drive, burst, stream, censored, drive_rates, burst_rates
 
     def supports_jax(self) -> bool:
@@ -653,7 +643,6 @@ class RenewalProcess(PointProcess):
             at_events = jnp.where(jnp.isnan(event_lags), 0.0, self.excitation.evaluate(known(event_lags), params_excitation))
             burst_rates = (drive_rates if self._relative else rho_events) * at_events
         shape = (a["num_fish"], a["num_trials"])
-        (drive_rates, burst_rates), (drive_exposure, burst_exposure) = self.gained(drive_rates, burst_rates), self.gained(drive_exposure, burst_exposure)
         return drive_rates, burst_rates, a["event_stream"], drive_exposure.reshape(shape), burst_exposure.reshape(shape)
 
     def jax_drive_likelihood_terms(self, params: jnp.ndarray, a: Arrays) -> Tuple[jnp.ndarray, ...]:
@@ -727,8 +716,7 @@ class RenewalProcess(PointProcess):
 
         rho = self._modulation(since_last(history_events).ravel(), params_renewal).reshape(t.shape)
         stim = self.kernel.evaluate(t, trial, params_base)
-        burst_gain = gain if self.gained_bursts else 1.0
-        rate = rho * (gain * stim + burst_gain * (stim if self._relative else 1.0) * self._excitation(since_last(selected_events), params_excitation))
+        rate = rho * (gain * stim + (stim if self._relative else 1.0) * self._excitation(since_last(selected_events), params_excitation))
         return np.maximum(rate, 1e-9)
 
     def compute_expected_rate(self, dataset: PointProcessDataset) -> np.ndarray:
@@ -789,12 +777,11 @@ class RenewalProcess(PointProcess):
         """
         others = np.empty(0) if others is None else np.sort(others)
         params_base, params_renewal, params_excitation = self._split(self.params_)
-        burst_gain = gain if self.gained_bursts else 1.0
         lags = np.arange(0.0, dataset.duration_s + self.integration_dt, self.integration_dt)
         upper = (
             max(1.0, float(np.max(self.renewal_kernel.evaluate(lags, params_renewal))))
             * (gain * self._intensity_upper_bound(dataset, t_idx)
-               + burst_gain * float(np.max(self._excitation(lags, params_excitation)))
+               + float(np.max(self._excitation(lags, params_excitation)))
                * (self._intensity_upper_bound(dataset, t_idx) if self._relative else self._THINNING_SAFETY_MARGIN))
         )
 
@@ -805,7 +792,7 @@ class RenewalProcess(PointProcess):
             stim = self.kernel.evaluate(t, np.full(len(t), t_idx), params_base)
             rate = gain * stim
             if events:
-                rate = rate + burst_gain * (stim if self._relative else 1.0) * self._excitation(t - events[-1], params_excitation)
+                rate = rate + (stim if self._relative else 1.0) * self._excitation(t - events[-1], params_excitation)
             prior = np.isfinite(last_bout)
             if prior.any():
                 rate[prior] = rate[prior] * self.renewal_kernel.evaluate(t[prior] - last_bout[prior], params_renewal)

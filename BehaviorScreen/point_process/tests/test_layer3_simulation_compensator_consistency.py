@@ -410,35 +410,3 @@ class TestZeroInflatedBaselineOnlyFrailtyHawkesCompensatorConsistency:
         )
 
         _assert_residuals_exp1_calibrated(model, dataset)
-
-
-class TestGainedBurstsCompensatorConsistency:
-
-    def test_gamma_gains_on_relative_bursts(self, rng_factory: RngFactory) -> None:
-        """Bursts that follow the fish gains: simulated at drawn gains, the residuals are Exp(1)."""
-        rng = rng_factory(211)
-        model = GammaMixedEffectsProcess(
-            RenewalProcess(
-                RateKernelFactory.homogeneous_poisson(),
-                RenewalKernelFactory.weibull_recovery(),
-                RenewalKernelFactory.burst_excitation(1.0, rate_init=2.0, relative=True),
-                gained_bursts=True,
-            ),
-            r_init=3.0,
-        )
-        model.set_params(np.array(model.initial_guesses, dtype=float))
-        scaffold = make_scaffold_dataset(num_fish=150, num_trials=6, duration_s=10.0)
-        gains = model._draw_fish_gains(scaffold.num_fish, 1, rng)[:, 0]
-        dataset = simulate_dataset_from_model(model, scaffold, rng, fish_gains=gains)
-        _assert_residuals_exp1_calibrated(model, dataset)
-
-    def test_gain_scales_the_whole_intensity(self) -> None:
-        model = RenewalProcess(
-            RateKernelFactory.homogeneous_poisson(),
-            RenewalKernelFactory.weibull_recovery(),
-            RenewalKernelFactory.burst_excitation(1.0, rate_init=2.0, relative=True),
-            gained_bursts=True,
-        )
-        model.set_params(np.array(model.initial_guesses, dtype=float))
-        t, events = np.linspace(0.1, 5.0, 50), np.array([0.5, 1.2, 3.0])
-        assert model.predict(t, 0.0, events, events, gain=2.5) == pytest.approx(2.5 * model.predict(t, 0.0, events, events), abs=1e-8)

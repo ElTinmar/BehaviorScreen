@@ -329,7 +329,7 @@ function render() {
   // 5. history kernels
   if (renewal) {
     const lags = linspace(0, 3, 300), rho = lagOf(base.recovery, v), series = [{ys: lags.map(rho), color: "#0f766e"}], items = [["#0f766e", "recovery ρ(Δt_b)"]];
-    if (base.burst) { const E = lagOf(base.burst, v); series.push({ys: lags.map(E), color: "#ea580c"}); items.push(["#ea580c", (base.burst.relative ? "burst E(Δt_e), × λ_stim" : "burst E(Δt_e), Hz") + (base.burst.gained ? " × gains" : "")]); }
+    if (base.burst) { const E = lagOf(base.burst, v); series.push({ys: lags.map(E), color: "#ea580c"}); items.push(["#ea580c", base.burst.relative ? "burst E(Δt_e), × λ_stim" : "burst E(Δt_e), Hz"]); }
     plot(document.getElementById("c-hist"), lags, series, {xLabel: "time since the last bout / selected bout (s)"});
     document.getElementById("l-hist").innerHTML = legend(items);
   }
@@ -395,7 +395,7 @@ function simulate(args) {
       for (let i = 0; i < steps; i++) {
         while (k < bouts.length && bouts[k] <= i) lastOther = bouts[k++];
         const stim = I[m][i] + (C ? C[m][i] : 0), lastBout = Math.max(lastEvent, lastOther);
-        const burst = E && lastEvent >= 0 ? E[i - lastEvent] * (relative ? stim : 1) * (base.burst.gained ? gf * h : 1) : 0;
+        const burst = E && lastEvent >= 0 ? E[i - lastEvent] * (relative ? stim : 1) : 0;
         const rate = (rho && lastBout > -Infinity ? rho[Math.min(i - lastBout, steps - 1)] : 1) * (gf * h * stim + burst);
         if (u() < rate * dt) {
           const isIpsi = !C || u() < sigmoid(Math.log(I[m][i] / C[m][i]) + side), key = isIpsi ? "ipsi" : "contra";

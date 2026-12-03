@@ -40,7 +40,7 @@ from .backend import Arrays, jnp, pad, padded
 from .dataset import PointProcessDataset
 from .point_process import PointProcess, thin
 from .poisson_process import RateKernel, event_arrays, integral_arrays, trial_integrals
-from .renewal_process import BURSTS_GAINED, RenewalKernel, RenewalProcess
+from .renewal_process import RenewalKernel, RenewalProcess
 from .survival_process import SurvivalProcess
 
 IPSI, CONTRA = int(Laterality.IPSILATERAL), int(Laterality.CONTRALATERAL)
@@ -300,7 +300,6 @@ class SidedRenewalProcess(PointProcess):
         d_init: float = 2.0,
         d_bounds: Tuple[float, float] = (0.02, 50.0),
         integration_dt: float = 0.02,
-        gained_bursts: bool = False,
     ) -> None:
         super().__init__(integration_dt)
         self.sides = SidedPoissonProcess(ipsi, contra, d_init, d_bounds, integration_dt)
@@ -312,10 +311,10 @@ class SidedRenewalProcess(PointProcess):
             initial_guesses=self.sides.initial_guesses,
             bounds=self.sides.bounds,
         )
-        self.ground = RenewalProcess(both, renewal_kernel, excitation, integration_dt=integration_dt, gained_bursts=gained_bursts)
+        self.ground = RenewalProcess(both, renewal_kernel, excitation, integration_dt=integration_dt)
         self.param_names, self.initial_guesses, self.bounds = self.ground.param_names, self.ground.initial_guesses, self.ground.bounds
         self.name = f"SidedRenewal[{ipsi.name} | {contra.name}, history: {renewal_kernel.name}" + (
-            f", events: {excitation.name}{BURSTS_GAINED if gained_bursts else ''}]" if excitation is not None else "]"
+            f", events: {excitation.name}]" if excitation is not None else "]"
         )
         self.latex_formula = self.latex_with_gain("")
 
@@ -325,8 +324,6 @@ class SidedRenewalProcess(PointProcess):
         excitation = self.ground.excitation
         if self.ground._relative:
             total = rf"\lambda = \rho(\Delta t_b)\,(\lambda_{{ipsi}} + \lambda_{{contra}})\,({gain or 1} + E(\Delta t_e))"
-            if self.ground.gained_bursts:
-                total = rf"\lambda = \rho(\Delta t_b)\,{gain}(\lambda_{{ipsi}} + \lambda_{{contra}})\,(1 + E(\Delta t_e))"
         else:
             total = rf"\lambda = \rho(\Delta t_b)\,({drive}" + (r" + E(\Delta t_e))" if excitation is not None else ")")
         return "$" + r";\ ".join([self.sides.latex_formula.strip("$"), total] + self.ground.history_latex()) + "$"

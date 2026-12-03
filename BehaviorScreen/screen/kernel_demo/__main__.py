@@ -159,7 +159,7 @@ def history(renewal: RenewalProcess, values: Dict[str, float]) -> dict:
     out = {"recovery": component(renewal.renewal_kernel, same(renewal.renewal_kernel), values, True, 0.0)}
     if renewal.excitation is not None:
         out["burst"] = {**component(renewal.excitation, same(renewal.excitation), values, True, 0.0),
-                        "relative": renewal.excitation.relative, "gained": renewal.gained_bursts}
+                        "relative": renewal.excitation.relative}
     return out
 
 
