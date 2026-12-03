@@ -14,7 +14,7 @@ from matplotlib.ticker import MaxNLocator
 from mpl_toolkits.axes_grid1 import make_axes_locatable
 
 from .dataset import PointProcessDataset
-from .gof import FANO_POSITIONS
+from .gof import FANO_POSITIONS, N_ACTIVITY_BINS
 from .inference import correlation_from_covariance
 
 if TYPE_CHECKING:
@@ -39,6 +39,8 @@ CHECK_LABELS = {
     "gap_q10": "Gap, 10th pct (s)",
     "gap_median": "Gap, median (s)",
     "median_fish_fano": "Median Fano$_{trial}$",
+    "fano_activity_rho": "Fano vs activity, Spearman ρ",
+    "quiet_zero_fraction": "Empty trials, quietest fish",
 }
 
 
@@ -221,6 +223,29 @@ class DiagnosticsMixin:
         ax.set_title(f"Fano$_{{trial}}$: variance / mean of a fish's events per trial\nmedian {_p_value(gof, 'median_fish_fano')}")
         _style(ax, "Fish, sorted (percentile)", "Fano$_{trial}$")
 
+    def plot_panel_fano_by_activity(self, gof: Dict[str, Any], ax: plt.Axes) -> None:
+        """
+        Median Fano and share of trials without an event of each tenth of the fish, from the quietest to the busiest,
+        against replicates (each split by its own fish's activity); ticks: the data's median events per trial.
+        """
+        observed, x = gof["observed"]["by_activity"], np.arange(1, N_ACTIVITY_BINS + 1)
+        ax_zero = ax.twinx()
+        for axis, key, color, label in ((ax, "fano", SERIES[0], "Fano$_{trial}$"), (ax_zero, "zero", SERIES[1], "trials without an event")):
+            if gof["replicates"]:
+                lower, _, upper = _percentiles([rep["by_activity"][key] for rep in gof["replicates"]], gof["ci"])
+                axis.fill_between(x, lower, upper, color=color, alpha=0.15, lw=0)
+            axis.plot(x, observed[key], "o-", color=color, ms=3, label=f"Observed {label}")
+        ax.axhline(1.0, color=INK, ls=":", lw=1)
+        ax.set_yscale("log")
+        ax.set_xticks(x, [f"{a:.2g}" for a in observed["activity"]])
+        ax_zero.set_ylabel("Trials without an event")
+        ax_zero.set_ylim(0, None)
+        handles = sum((a.get_legend_handles_labels()[0] for a in (ax, ax_zero)), [])
+        ax.legend(handles=handles, loc="upper right", fontsize=8, frameon=False)
+        ax.set_title(f"Fish by activity, quietest to busiest tenth (bands: replicates)\n"
+                     f"ρ(Fano, activity) {_p_value(gof, 'fano_activity_rho')}, empty trials of the quietest {_p_value(gof, 'quiet_zero_fraction')}")
+        _style(ax, "Median events per trial of the tenth", "Fano$_{trial}$")
+
     def plot_panel_checks(self, gof: Dict[str, Any], ax: plt.Axes) -> None:
         """Observed value, bootstrap interval and p-value of every check, and the omnibus p-value."""
         ax.axis("off")
@@ -318,7 +343,7 @@ class DiagnosticsMixin:
               for name in side_residuals],
             lambda ax: self.plot_panel_stream_counts(gof, ax),
             lambda ax: self.plot_panel_fish_totals(gof, ax),
-            *([] if self.is_survival else [lambda ax: self.plot_panel_fish_fano(gof, ax)]),
+            *([] if self.is_survival else [lambda ax: self.plot_panel_fish_fano(gof, ax), lambda ax: self.plot_panel_fano_by_activity(gof, ax)]),
             lambda ax: self.plot_panel_parameter_correlation(correlation, ax),
         ]
 

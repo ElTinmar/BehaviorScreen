@@ -10,7 +10,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 import pandas as pd
 from scipy.integrate import trapezoid
-from scipy.stats import norm
+from scipy.stats import norm, spearmanr
 
 from .dataset import PointProcessDataset
 from .inference import refit_replicates
@@ -30,22 +30,41 @@ PREDICTIVE = (
     "gap_q10",
     "gap_median",
     "median_fish_fano",
+    "fano_activity_rho",
+    "quiet_zero_fraction",
 )
 CHECKS = DISCREPANCIES + PREDICTIVE
 FANO_POSITIONS = (np.arange(50) + 0.5) / 50  # where the fish's sorted Fano factors are compared, whatever their number
+N_ACTIVITY_BINS = 10  # fish split by activity (mean events per trial) for the Fano and empty trials against it
 
 
-def fish_fano_factors(dataset: PointProcessDataset, min_trials: int = 3) -> np.ndarray:
+def fish_activity(dataset: PointProcessDataset, min_trials: int = 3) -> pd.DataFrame:
     """
-    Each fish's variance over mean of its events per trial, across its trials, sorted (fish with min_trials and an
-    event): 1 for a constant Poisson rate, above with trial-to-trial gain changes, below with refractory history.
+    Per fish with min_trials and an event, across its trials: its mean events per trial, their variance over mean
+    (Fano: 1 for a constant Poisson rate, above with trial-to-trial gain changes, below with refractory history) and
+    its share of trials without an event.
     """
     counts, mask = dataset.event_counts_per_stream(), dataset.fish_trial_mask
     n = mask.sum(axis=1)
     mean = (counts * mask).sum(axis=1) / np.maximum(n, 1)
     variance = ((counts - mean[:, None]) ** 2 * mask).sum(axis=1) / np.maximum(n - 1, 1)
+    zero = ((counts == 0) & mask).sum(axis=1) / np.maximum(n, 1)
     kept = (n >= min_trials) & (mean > 0)
-    return np.sort(variance[kept] / mean[kept])
+    return pd.DataFrame({"mean": mean[kept], "fano": variance[kept] / mean[kept], "zero": zero[kept]})
+
+
+def fish_fano_factors(dataset: PointProcessDataset, min_trials: int = 3) -> np.ndarray:
+    """fish_activity's Fano factors, sorted."""
+    return np.sort(fish_activity(dataset, min_trials)["fano"].to_numpy())
+
+
+def by_activity(fish: pd.DataFrame) -> Dict[str, np.ndarray]:
+    """Median activity, Fano and share of empty trials of each N_ACTIVITY_BINS-th of the fish, quietest first."""
+    if len(fish) < N_ACTIVITY_BINS:
+        return {k: np.full(N_ACTIVITY_BINS, np.nan) for k in ("activity", "fano", "zero")}
+    ordered = fish.sort_values("mean", kind="stable").reset_index(drop=True)
+    groups = ordered.groupby(np.arange(len(ordered)) * N_ACTIVITY_BINS // len(ordered))
+    return {"activity": groups["mean"].median().to_numpy(), "fano": groups["fano"].median().to_numpy(), "zero": groups["zero"].mean().to_numpy()}
 
 
 def interval_frame(dataset: PointProcessDataset, taus: Dict[Tuple[int, int], List[Tuple[float, bool]]]) -> pd.DataFrame:
@@ -225,7 +244,8 @@ class GOFMixin:
         gap_counts = np.histogram(np.clip(gaps, gap_edges[0], gap_edges[-1]), bins=gap_edges)[0]
         stream_counts = dataset.stream_event_counts.astype(int)
         fish_totals = dataset.fish_total_counts.astype(int)
-        fanos = fish_fano_factors(dataset)
+        fish = fish_activity(dataset)
+        fanos, activity_bins = np.sort(fish["fano"].to_numpy()), by_activity(fish)
 
         return {
             "calibration_ks": float(np.max(np.abs(discrepancy))) if valid.any() else np.nan,
@@ -241,6 +261,9 @@ class GOFMixin:
             "gap_median": float(np.median(gaps)) if len(gaps) else np.nan,
             "median_fish_fano": float(np.median(fanos)) if len(fanos) else np.nan,
             "fish_fano": np.quantile(fanos, FANO_POSITIONS) if len(fanos) else np.full(len(FANO_POSITIONS), np.nan),
+            "fano_activity_rho": float(spearmanr(fish["mean"], fish["fano"])[0]) if len(fish) > 2 else np.nan,
+            "quiet_zero_fraction": float(activity_bins["zero"][0]),
+            "by_activity": activity_bins,
             "n_exact": int(np.sum(~censored)),
             "n_censored": int(np.sum(censored)),
             "has_censoring": bool(censored.any()),

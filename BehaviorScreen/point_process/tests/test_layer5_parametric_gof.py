@@ -338,3 +338,26 @@ class TestParametricGOFNullBehavior:
         # Deliberately weak regression assertion. This is not claiming that
         # every correctly specified random dataset must have p > .05.
         assert p_ks > 0.01
+
+
+def test_fish_by_activity_takes_each_fish_across_its_trials() -> None:
+    from dataclasses import replace
+    from BehaviorScreen.point_process.gof import fish_activity
+    scaffold = make_scaffold_dataset(3, 4, 6.0)  # fish 0: 0, 2, 0, 2 events; fish 1: 1 each trial; fish 2: none
+    trials, fish = np.array([1, 1, 3, 3, 0, 1, 2, 3]), np.array([0, 0, 0, 0, 1, 1, 1, 1])
+    data = replace(scaffold, event_times=np.linspace(0.1, 5, 8), event_trials_idx=trials, event_fish_idx=fish)
+    activity = fish_activity(data)
+    assert np.allclose(activity["mean"], [1, 1]) and np.allclose(activity["fano"], [4 / 3, 0]) and np.allclose(activity["zero"], [0.5, 0])
+
+
+def test_dashboard_compares_fano_by_activity_with_replicates(rng_factory: RngFactory) -> None:
+    import matplotlib
+    matplotlib.use("Agg")
+    model = PoissonProcess(RateKernelFactory.homogeneous_poisson())
+    model.set_params(np.array([0.5]))
+    dataset = simulate_dataset_from_model(model, make_scaffold_dataset(num_fish=40, num_trials=5, duration_s=8.0), rng_factory(302))
+    model.fit(dataset)
+    fig, results = model.diagnose(dataset, gof_n_boot=5, gof_n_jobs=1)
+    gof = results["parametric_gof"]
+    assert {"fano_activity_rho", "quiet_zero_fraction"} <= set(gof["summary"]["statistic"])
+    assert len(gof["observed"]["by_activity"]["fano"]) == 10 and any("busiest" in ax.get_title(loc="left") for ax in fig.axes)
