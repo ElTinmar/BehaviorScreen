@@ -106,7 +106,7 @@ def main() -> None:
 
     log = args.output_dir / args.exp / "run.log"
     log.parent.mkdir(parents=True, exist_ok=True)
-    log_file = open(log, "a", encoding="utf-8")
+    log_file = open(log, "a", encoding="utf-8", buffering=1)  # line by line: run.log follows the run
     sys.stdout, sys.stderr = Tee(sys.stdout, log_file), Tee(sys.stderr, log_file)
     print(f"\n##### {datetime.now():%Y-%m-%d %H:%M} --mode {args.mode} --exp {args.exp} (code {code_version()}) #####")
     config = model_config[args.exp]

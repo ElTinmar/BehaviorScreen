@@ -21,6 +21,7 @@ ONE_THREAD = {"MPLBACKEND": "Agg", "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS
 SLURM_JOB = """#!/bin/bash -l
 module purge
 module load anaconda/3/2023.03 cuda/13.0
+export PYTHONUNBUFFERED=1  # the job's log files fill as it prints, not in 8 kB blocks
 {exports}srun conda run --no-capture-output -n BehaviorScreen {command}
 """
 
