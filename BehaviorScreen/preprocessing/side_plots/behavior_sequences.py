@@ -21,7 +21,7 @@ from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
-from matplotlib.patches import Rectangle
+from matplotlib.patches import ConnectionPatch, Rectangle
 import pandas as pd
 from megabouts.utils import bouts_category_color, bouts_category_name, bouts_category_name_short
 from tqdm import tqdm
@@ -56,9 +56,12 @@ MAX_RECORDINGS = 5  # loaded to measure traces, about a minute each
 MIN_EYES_TRACKED = 0.95  # share of the window's samples with both eyes above the saccade detection's likelihood
 TAIL_JUMP_DEG, EYE_JUMP_DEG = 10.0, 7.5  # a frame-to-frame step this large outside a bout / saccade is an artifact
 ROW_PT = 7  # height of a row of bout names (and width of a saccade name), in points
+ARROW_PT = 34  # the left-right arrow, left of the y axes (and their labels), in points
 SACCADE_S = 0.1  # around a saccade onset, eye steps are movement, not noise
 EYE_COLORS = {"left": "#3c96f0", "right": "#f07846"}
-SHORT_WORDS = {"Biphasic": "Bi.", "convergent": "Conv.", "Conjugate": "Conj.", "Miniature": "Mini", "left": "L", "right": "R"}
+SHORT_WORDS = {"Biphasic": "Bi.", "convergent": "Conv.", "Convergent": "Conv.", "Divergent": "Div.", "Conjugate": "Conj.", "Miniature": "Mini",
+               "left": "L", "right": "R"}
+TAIL_LIM_DEG, EYE_LIM_DEG = 100, 50  # y limits (±) of every panel
 
 
 class Saved(tuple):
@@ -302,17 +305,17 @@ def draw(
 ) -> None:
     """
     The tail angle over the two eye angles, with megabouts' bouts (shaded, named, their classification probability as a
-    bar below, as in the overlay), the classified saccades (lines) and the stimulus onset at time 0 (named on top); a grey
-    patch above the bout names or below the probability bars while the stimulus is on: on the side of the stimulus,
-    where the tail angle of a bout towards it (an ipsilateral one) goes (tail_left: the sign of the tail angle of
-    leftward bouts); above for a stimulus without a side. Names that would overlap are moved to a free row or side.
+    bar below, as in the overlay), the classified saccades (ticks, named above), each eye named at its trace's end and the stimulus onset at time 0; a grey
+    patch while the stimulus is on, above the bout names for a stimulus on the left or without a side, below the eye
+    traces for one on the right. Leftward is up in both panels (tail_left: the sign of the tail angle of leftward
+    bouts), as the arrow left of the y axes says. Names that would overlap are moved to a free row or side.
     """
     first, last = np.searchsorted(tracks.time_s, [start, stop])
     window = slice(first, last)
     t = tracks.time_s[window] - epoch_s
     ax_eyes.set_xlim(start - epoch_s, stop - epoch_s)
     on_x = ax_tail.get_xaxis_transform()
-    ax_tail.plot(t, tracks.tail_angle[window], color="black", lw=0.6)
+    ax_tail.plot(t, tail_left * tracks.tail_angle[window], color="black", lw=0.6)  # leftward up, as the eyes
     names, rows = [], 1
     for b in tracks.bouts[(tracks.bouts.offset > first) & (tracks.bouts.onset < last)].itertuples():
         x0, x1 = tracks.time_s[b.onset] - epoch_s, tracks.time_s[min(b.offset, len(tracks.time_s) - 1)] - epoch_s
@@ -324,29 +327,38 @@ def draw(
             ax_tail.add_patch(Rectangle((x0, -points(ax_tail, 6)), width, points(ax_tail, 3), transform=on_x, color=shade, lw=0, clip_on=False))
     for side, angle in tracks.eye_angle.items():
         ax_eyes.plot(t, np.where(tracks.eye_ok[side][window], angle[window], np.nan), color=EYE_COLORS[side], lw=0.7)
-    labels, step = [], ROW_PT * np.diff(ax_eyes.get_xlim())[0] / (ax_eyes.get_window_extent().width * 72 / ax_eyes.figure.dpi)
+    on_eyes_x, labels = ax_eyes.get_xaxis_transform(), []
     for s in tracks.saccades[(tracks.saccades.onset_s >= start) & (tracks.saccades.onset_s <= stop)].itertuples():
         x, color = s.onset_s - epoch_s, SACCADE_CLASS_COLORS.get(int(s.cluster), "grey")
-        ax_eyes.axvline(x, color=color, lw=0.9)
-        label = ax_eyes.text(x, 0.5, short_saccade(s.cluster), color=color, fontsize=5, rotation=90, va="center", transform=ax_eyes.get_xaxis_transform())
-        low, high = ax_eyes.get_xlim()
-        shifts = [(x - k * step, "right") for k in range(3) if x - (k + 1) * step >= low] + [(x + k * step, "left") for k in range(3) if x + (k + 1) * step <= high]
-        place(label, [(x_label, y, ha) for y in (0.5, 0.25, 0.75) for x_label, ha in shifts], labels)
+        ax_eyes.axvline(x, 1 - points(ax_eyes, 5), 1, color=color, lw=1.2)
+        label = ax_eyes.text(x, 1, short_saccade(s.cluster), color=color, fontsize=5, transform=on_eyes_x, va="bottom")
+        place(label, [(x, 1 + points(ax_eyes, 1 + ROW_PT * row), "center") for row in range(2)], labels)
+    ax_tail.set_ylim(-TAIL_LIM_DEG, TAIL_LIM_DEG)
+    ax_eyes.set_ylim(-EYE_LIM_DEG, EYE_LIM_DEG)
+    ends, deg_per_pt = [], 2 * EYE_LIM_DEG / (ax_eyes.get_window_extent().height * 72 / ax_eyes.figure.dpi)
+    for side, angle in tracks.eye_angle.items():
+        shown = np.clip(angle[window][tracks.eye_ok[side][window]], -EYE_LIM_DEG, EYE_LIM_DEG)
+        if len(shown):
+            end = ax_eyes.text(1, shown[-1], side, color=EYE_COLORS[side], fontsize=5, transform=ax_eyes.get_yaxis_transform(), va="center")
+            place(end, [(1.01, shown[-1] + k * ROW_PT * deg_per_pt, "left") for k in (0, 1, -1, 2, -2)], ends)
     side = EPOCH_LATERALITY.get((epoch, EventDirection.LEFT), Laterality.NONDIRECTIONAL)  # the rig's mirroring included
-    up = side == Laterality.NONDIRECTIONAL or (tail_left > 0) == (side == Laterality.IPSILATERAL)
-    for ax, top in ((ax_tail, "L" if tail_left > 0 else "R"), (ax_eyes, "L")):  # eye angles grow leftward
-        for y, side in ((1.0, top), (0.0, "R" if top == "L" else "L")):
-            ax.annotate(side, (0, y), xycoords="axes fraction", xytext=(-20, 0), textcoords="offset points", fontsize=5.5, ha="right", va="center")
+    up = side != Laterality.CONTRALATERAL  # a stimulus on the left (its leftward events ipsilateral) or without a side
     top = 2 + ROW_PT * rows + 2
-    bar = 1 + points(ax_tail, top) if up else -points(ax_tail, 13)
-    ax_tail.add_patch(Rectangle((0, bar), min(epoch_stop_s, stop) - epoch_s, points(ax_tail, 3), transform=on_x, color="0.6", lw=0, clip_on=False))
-    ax_tail.text(0, 1 + points(ax_tail, top + (5 if up else 0)), epoch, fontsize=5.5, ha="left", va="bottom", transform=on_x)
+    ax_bar, bar = (ax_tail, 1 + points(ax_tail, top)) if up else (ax_eyes, -points(ax_eyes, 7))
+    ax_bar.add_patch(Rectangle((0, bar), min(epoch_stop_s, stop) - epoch_s, points(ax_bar, 3), transform=ax_bar.get_xaxis_transform(),
+                               color="0.6", lw=0, clip_on=False))
+    x_arrow = -ARROW_PT * ax_tail.figure.dpi / 72 / ax_tail.get_window_extent().width
+    ax_eyes.add_artist(ConnectionPatch((x_arrow, 1), (x_arrow, 0), "axes fraction", "axes fraction", axesA=ax_tail, axesB=ax_eyes, arrowstyle="<|-|>",
+                                       mutation_scale=5, lw=0.6, color="black", clip_on=False))
+    for ax, y, side, va in ((ax_tail, 1, "L", "bottom"), (ax_eyes, 0, "R", "top")):
+        ax.annotate(side, (x_arrow, y), xycoords="axes fraction", xytext=(0, 2 if va == "bottom" else -2), textcoords="offset points",
+                    fontsize=5.5, ha="center", va=va)
     for ax in (ax_tail, ax_eyes):
         ax.spines[["top", "right"]].set_visible(False)
         ax.tick_params(labelsize=5, length=2)
-        ax.set_ylim(np.array([-1, 1]) * np.abs(ax.get_ylim()).max())
     ax_tail.spines["bottom"].set_visible(False)
     ax_tail.xaxis.set_visible(False)
+    ax_eyes.spines["bottom"].set_position(("outward", 12))
 
 
 def tail_left(tracks: Tracks) -> float:
@@ -373,18 +385,17 @@ def recording_tracks(root: Path, line: str, condition: str, fish: str, saccades:
 def plot_grid(candidates: pd.DataFrame, windows: dict) -> plt.Figure:
     """The candidates in a grid, ranked row by row: each a tail panel over an eye panel, titled with its rank and recording."""
     n_rows = -(-len(candidates) // N_COLUMNS)
-    fig = plt.figure(figsize=(4.2 * N_COLUMNS, 2.6 * n_rows))
+    fig = plt.figure(figsize=(4.2 * N_COLUMNS, 2.9 * n_rows))
     cells = np.atleast_1d(fig.subfigures(n_rows, N_COLUMNS, wspace=0.06, hspace=0.12)).ravel()
     for rank, (c, cell) in enumerate(zip(candidates.itertuples(), cells), start=1):
-        ax_tail, ax_eyes = cell.subplots(2, 1, sharex=True, gridspec_kw={"height_ratios": [1, 1.2], "hspace": 0.45})
-        cell.subplots_adjust(top=0.70, bottom=0.15)
+        ax_tail, ax_eyes = cell.subplots(2, 1, sharex=True, gridspec_kw={"height_ratios": [1, 1.2], "hspace": 0.7})
+        cell.subplots_adjust(top=0.70, bottom=0.2, left=0.16)
         draw(ax_tail, ax_eyes, windows[c.Index], *bounds(c), c.epoch, c.epoch_s, c.epoch_stop_s, c.tail_left)
         cell.suptitle(f"{rank}. {c.line} · {c.condition} · {c.start_s:.1f} s\n{c.file}", fontsize=6, y=0.99)
         ax_tail.set_ylabel("tail (°)", fontsize=6)
         ax_eyes.set_ylabel("eyes (°)", fontsize=6)
         ax_eyes.set_xlabel("time from stimulus onset (s)", fontsize=6)
-    handles = [plt.Line2D([], [], color=color, lw=1) for color in EYE_COLORS.values()]
-    fig.legend(handles, [f"{side} eye" for side in EYE_COLORS], frameon=False, fontsize=7, loc="upper center", bbox_to_anchor=(0.5, 0.0), ncol=2)
+        cell.align_ylabels([ax_tail, ax_eyes])
     return fig
 
 
