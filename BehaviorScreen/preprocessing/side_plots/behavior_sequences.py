@@ -7,7 +7,7 @@ ipsilateral turns (high-angle and routine), over their first WINDOW_S.
 
 finds the sequences in the tables, measures the traces (noise and artifacts) of those in the MAX_RECORDINGS recordings
 holding the best ones, writes them to <stimulus>_sequences.csv and draws the cleanest N_SHOWN in one grid,
-<stimulus>_sequences.pdf / .png.
+<stimulus>_sequences.svg / .png.
 
 Megabouts results are read from the .npz, or from the old .pkl (in memory, nothing written) where not yet converted.
 
@@ -57,11 +57,12 @@ MIN_EYES_TRACKED = 0.95  # share of the window's samples with both eyes above th
 TAIL_JUMP_DEG, EYE_JUMP_DEG = 10.0, 7.5  # a frame-to-frame step this large outside a bout / saccade is an artifact
 ROW_PT = 7  # height of a row of bout names (and width of a saccade name), in points
 ARROW_PT = 34  # the left-right arrow, left of the y axes (and their labels), in points
+BAR_GAP_PT = 5  # between the stimulus bar and the bout names above it, or the eye plot above it
 SACCADE_S = 0.1  # around a saccade onset, eye steps are movement, not noise
 EYE_COLORS = {"left": "#3c96f0", "right": "#f07846"}
 SHORT_WORDS = {"Biphasic": "Bi.", "convergent": "Conv.", "Convergent": "Conv.", "Divergent": "Div.", "Conjugate": "Conj.", "Miniature": "Mini",
                "left": "L", "right": "R"}
-TAIL_LIM_DEG, EYE_LIM_DEG = 100, 50  # y limits (±) of every panel
+TAIL_LIM_DEG, EYE_LIM_DEG = 100, 50  # y axes (±) of every panel; traces beyond are drawn past them
 
 
 class Saved(tuple):
@@ -96,6 +97,7 @@ def load_npz_or_pickle(rec: Recording) -> MegaboutResults | None:
 
 
 overlay.load_megabout = load_npz_or_pickle  # what load_tracks calls
+plt.rcParams["svg.fonttype"] = "none"  # text kept as text, editable
 
 
 def find_prey(bouts_csv: Path, saccades_csv: Path) -> pd.DataFrame:
@@ -315,7 +317,7 @@ def draw(
     t = tracks.time_s[window] - epoch_s
     ax_eyes.set_xlim(start - epoch_s, stop - epoch_s)
     on_x = ax_tail.get_xaxis_transform()
-    ax_tail.plot(t, tail_left * tracks.tail_angle[window], color="black", lw=0.6)  # leftward up, as the eyes
+    ax_tail.plot(t, tail_left * tracks.tail_angle[window], color="black", lw=0.6, clip_on=False)  # leftward up, as the eyes
     names, rows = [], 1
     for b in tracks.bouts[(tracks.bouts.offset > first) & (tracks.bouts.onset < last)].itertuples():
         x0, x1 = tracks.time_s[b.onset] - epoch_s, tracks.time_s[min(b.offset, len(tracks.time_s) - 1)] - epoch_s
@@ -326,25 +328,25 @@ def draw(
         for width, shade in ((x1 - x0, "0.85"), (b.proba * (x1 - x0), color)):
             ax_tail.add_patch(Rectangle((x0, -points(ax_tail, 6)), width, points(ax_tail, 3), transform=on_x, color=shade, lw=0, clip_on=False))
     for side, angle in tracks.eye_angle.items():
-        ax_eyes.plot(t, np.where(tracks.eye_ok[side][window], angle[window], np.nan), color=EYE_COLORS[side], lw=0.7)
+        ax_eyes.plot(t, np.where(tracks.eye_ok[side][window], angle[window], np.nan), color=EYE_COLORS[side], lw=0.7, clip_on=False)
     on_eyes_x, labels = ax_eyes.get_xaxis_transform(), []
     for s in tracks.saccades[(tracks.saccades.onset_s >= start) & (tracks.saccades.onset_s <= stop)].itertuples():
         x, color = s.onset_s - epoch_s, SACCADE_CLASS_COLORS.get(int(s.cluster), "grey")
-        ax_eyes.axvline(x, 1 - points(ax_eyes, 5), 1, color=color, lw=1.2)
+        ax_eyes.axvline(x, 1 + points(ax_eyes, 1), 1 + points(ax_eyes, 5), color=color, lw=1.2, clip_on=False)
         label = ax_eyes.text(x, 1, short_saccade(s.cluster), color=color, fontsize=5, transform=on_eyes_x, va="bottom")
-        place(label, [(x, 1 + points(ax_eyes, 1 + ROW_PT * row), "center") for row in range(2)], labels)
+        place(label, [(x, 1 + points(ax_eyes, 6 + ROW_PT * row), "center") for row in range(2)], labels)
     ax_tail.set_ylim(-TAIL_LIM_DEG, TAIL_LIM_DEG)
     ax_eyes.set_ylim(-EYE_LIM_DEG, EYE_LIM_DEG)
     ends, deg_per_pt = [], 2 * EYE_LIM_DEG / (ax_eyes.get_window_extent().height * 72 / ax_eyes.figure.dpi)
     for side, angle in tracks.eye_angle.items():
-        shown = np.clip(angle[window][tracks.eye_ok[side][window]], -EYE_LIM_DEG, EYE_LIM_DEG)
+        shown = angle[window][tracks.eye_ok[side][window]]
         if len(shown):
-            end = ax_eyes.text(1, shown[-1], side, color=EYE_COLORS[side], fontsize=5, transform=ax_eyes.get_yaxis_transform(), va="center")
+            end = ax_eyes.text(1, shown[-1], side[0].upper(), color=EYE_COLORS[side], fontsize=5, transform=ax_eyes.get_yaxis_transform(), va="center")
             place(end, [(1.01, shown[-1] + k * ROW_PT * deg_per_pt, "left") for k in (0, 1, -1, 2, -2)], ends)
     side = EPOCH_LATERALITY.get((epoch, EventDirection.LEFT), Laterality.NONDIRECTIONAL)  # the rig's mirroring included
     up = side != Laterality.CONTRALATERAL  # a stimulus on the left (its leftward events ipsilateral) or without a side
-    top = 2 + ROW_PT * rows + 2
-    ax_bar, bar = (ax_tail, 1 + points(ax_tail, top)) if up else (ax_eyes, -points(ax_eyes, 7))
+    top = 2 + ROW_PT * rows + BAR_GAP_PT
+    ax_bar, bar = (ax_tail, 1 + points(ax_tail, top)) if up else (ax_eyes, -points(ax_eyes, BAR_GAP_PT + 3))
     ax_bar.add_patch(Rectangle((0, bar), min(epoch_stop_s, stop) - epoch_s, points(ax_bar, 3), transform=ax_bar.get_xaxis_transform(),
                                color="0.6", lw=0, clip_on=False))
     x_arrow = -ARROW_PT * ax_tail.figure.dpi / 72 / ax_tail.get_window_extent().width
@@ -358,7 +360,7 @@ def draw(
         ax.tick_params(labelsize=5, length=2)
     ax_tail.spines["bottom"].set_visible(False)
     ax_tail.xaxis.set_visible(False)
-    ax_eyes.spines["bottom"].set_position(("outward", 12))
+    ax_eyes.spines["bottom"].set_position(("outward", 18))
 
 
 def tail_left(tracks: Tracks) -> float:
@@ -385,11 +387,11 @@ def recording_tracks(root: Path, line: str, condition: str, fish: str, saccades:
 def plot_grid(candidates: pd.DataFrame, windows: dict) -> plt.Figure:
     """The candidates in a grid, ranked row by row: each a tail panel over an eye panel, titled with its rank and recording."""
     n_rows = -(-len(candidates) // N_COLUMNS)
-    fig = plt.figure(figsize=(4.2 * N_COLUMNS, 2.9 * n_rows))
+    fig = plt.figure(figsize=(4.2 * N_COLUMNS, 3.0 * n_rows))
     cells = np.atleast_1d(fig.subfigures(n_rows, N_COLUMNS, wspace=0.06, hspace=0.12)).ravel()
     for rank, (c, cell) in enumerate(zip(candidates.itertuples(), cells), start=1):
-        ax_tail, ax_eyes = cell.subplots(2, 1, sharex=True, gridspec_kw={"height_ratios": [1, 1.2], "hspace": 0.7})
-        cell.subplots_adjust(top=0.70, bottom=0.2, left=0.16)
+        ax_tail, ax_eyes = cell.subplots(2, 1, sharex=True, gridspec_kw={"height_ratios": [1, 1.2], "hspace": 0.85})
+        cell.subplots_adjust(top=0.70, bottom=0.22, left=0.16)
         draw(ax_tail, ax_eyes, windows[c.Index], *bounds(c), c.epoch, c.epoch_s, c.epoch_stop_s, c.tail_left)
         cell.suptitle(f"{rank}. {c.line} · {c.condition} · {c.start_s:.1f} s\n{c.file}", fontsize=6, y=0.99)
         ax_tail.set_ylabel("tail (°)", fontsize=6)
@@ -408,10 +410,10 @@ def run(stimulus: str, root: Path, bouts_csv: Path, saccades_csv: Path) -> None:
     print(f"{(ranked.artifacts == 0).sum()} of the {len(measured)} measured sequences ({len(candidates)} found) have no artifact")
     print(ranked.head(N_SHOWN).to_string(index=False))
     fig = plot_grid(ranked.head(N_SHOWN), windows)
-    for suffix in ("pdf", "png"):
+    for suffix in ("svg", "png"):
         fig.savefig(f"{stimulus}_sequences.{suffix}", dpi=300, bbox_inches="tight")
     plt.close(fig)
-    print(f"Saved {stimulus}_sequences.csv, .pdf and .png")
+    print(f"Saved {stimulus}_sequences.csv, .svg and .png")
 
 
 if __name__ == "__main__":
