@@ -1,11 +1,13 @@
 """
-One-off figure helper: prey capture sequences (convergent saccade, J-turns, divergent saccade) or looming escapes.
+One-off figure helper: prey capture sequences (convergent saccade, J-turns, divergent saccade), looming escapes,
+pinwheel trials full of contralateral saccades (the optokinetic fast phases) or grating trials full of ipsilateral
+turns (high-angle and routine), over their first WINDOW_S.
 
-    python behavior_sequences.py <prey|looming> <screen root> <bouts.csv> <saccades.csv>   # tables relative to the root (or absolute)
+    python behavior_sequences.py <prey|looming|pinwheel|grating> <screen root> <bouts.csv> <saccades.csv>   # tables relative to the root (or absolute)
 
 finds the sequences in the tables, measures the traces (noise and artifacts) of those in the MAX_RECORDINGS recordings
-holding the best ones, writes them to <prey|looming>_sequences.csv and draws the cleanest N_SHOWN in one grid,
-<prey|looming>_sequences.pdf / .png.
+holding the best ones, writes them to <stimulus>_sequences.csv and draws the cleanest N_SHOWN in one grid,
+<stimulus>_sequences.pdf / .png.
 
 Megabouts results are read from the .npz, or from the old .pkl (in memory, nothing written) where not yet converted.
 
@@ -23,11 +25,12 @@ import pandas as pd
 from megabouts.utils import bouts_category_color, bouts_category_name, bouts_category_name_short
 from tqdm import tqdm
 
-from BehaviorScreen.core import SACCADE_CLASS_COLORS, SACCADE_CLASS_NAMES
+from BehaviorScreen.core import SACCADE_CLASS_COLORS, SACCADE_CLASS_NAMES, EventDirection, Laterality
 from BehaviorScreen.preprocessing import overlay
 from BehaviorScreen.preprocessing.load import Directories, find_files
 from BehaviorScreen.preprocessing.megabout_results import MegaboutResults, load_megabout, megabout_path
 from BehaviorScreen.preprocessing.overlay import Tracks, load_tracks
+from BehaviorScreen.preprocessing.protocol import EPOCH_LATERALITY
 from BehaviorScreen.preprocessing.recording import Recording
 from BehaviorScreen.preprocessing.rig import SACCADE_NAMES
 
@@ -35,7 +38,11 @@ CONVERGENT = {c for c, name in SACCADE_CLASS_NAMES.items() if "onvergent" in nam
 DIVERGENT = {c for c, name in SACCADE_CLASS_NAMES.items() if name == "Divergent"}
 J_TURN = bouts_category_name.index("J_turn")
 ESCAPES = {bouts_category_name.index(name) for name in ("short_latency_C_start", "long_latency_C_start")}
+TURNS = {bouts_category_name.index(name) for name in ("high_angle_turn", "routine_turn")}
 PREY_EPOCH, LOOMING_EPOCH = r"prey capture (left|right)$", r"looming (left|right)$"
+PINWHEEL_EPOCH, GRATING_EPOCH = r"pinwheel (clockwise|counter-clockwise)$", r"grating (left|right)$"
+WINDOW_S = 10.0  # pinwheel and grating: the first seconds of the trial searched and shown
+MIN_EVENTS = 3  # pinwheel: contralateral saccades, grating: ipsilateral turns, in the window
 LINES = ["WT"]  # searched lines; None for all
 MAX_SEQUENCE_S = 8.0
 MARGIN_S = (0.5, 1.0)  # shown before the stimulus onset and after the divergent saccade (prey) or the escape (looming)
@@ -138,7 +145,54 @@ def find_looming(bouts_csv: Path, saccades_csv: Path) -> pd.DataFrame:
     return pd.DataFrame(rows).sort_values("proba", ascending=False, ignore_index=True)
 
 
-STIMULI = {"prey": (find_prey, ["purity", "j_turns"]), "looming": (find_looming, ["proba"])}  # how to find, then rank last
+def short_saccade(cluster: int) -> str:
+    return " ".join(SHORT_WORDS.get(w, w) for w in SACCADE_NAMES.get(int(cluster), str(cluster)).split())
+
+
+def trial_windows(events: pd.DataFrame, time: str, epochs: str) -> pd.DataFrame:
+    """The events of matching trials in their first WINDOW_S, with each trial's onset (epoch_s, one key per trial)."""
+    events = events[events.epoch_name.astype(str).str.match(epochs) & (LINES is None or events.line.isin(LINES)) & (events.trial_time <= WINDOW_S)]
+    return events.assign(epoch_s=(events[time] - events.trial_time).round(3)).sort_values(time)
+
+
+def find_pinwheel(bouts_csv: Path, saccades_csv: Path) -> pd.DataFrame:
+    """
+    Pinwheel trials with at least MIN_EVENTS contralateral saccades (against the rotation: the optokinetic fast
+    phases) in their first WINDOW_S; the purest (every lateralized saccade contralateral) and fullest first.
+    """
+    saccades = pd.read_csv(saccades_csv, low_memory=False)
+    saccades = trial_windows(saccades.rename(columns={"fish": "file"}) if "file" not in saccades else saccades, "onset_time_s", PINWHEEL_EPOCH)
+    rows = []
+    for (line, condition, fish, epoch_s), trial in tqdm(saccades.groupby(["line", "condition", "file", "epoch_s"]), desc="Searching trials"):
+        contra, lateral = (trial.laterality == Laterality.CONTRALATERAL).sum(), trial.laterality.isin([Laterality.CONTRALATERAL, Laterality.IPSILATERAL]).sum()
+        if contra >= MIN_EVENTS:
+            rows.append({"line": line, "condition": condition, "file": fish, "epoch": trial.epoch_name.iloc[0], "epoch_s": epoch_s,
+                         "start_s": epoch_s, "stop_s": epoch_s + WINDOW_S, "contra": contra, "purity": contra / lateral,
+                         "sequence": " ".join(short_saccade(c) for c in trial.cluster)})
+    return pd.DataFrame(rows).sort_values(["purity", "contra"], ascending=False, ignore_index=True)
+
+
+def find_grating(bouts_csv: Path, saccades_csv: Path) -> pd.DataFrame:
+    """
+    Left and right grating trials with at least MIN_EVENTS ipsilateral turns (high-angle and routine, towards the
+    motion) in their first WINDOW_S, classified with a mean confidence of MIN_PROBA; the purest (every bout an
+    ipsilateral turn) and fullest first.
+    """
+    bouts = trial_windows(pd.read_csv(bouts_csv, low_memory=False), "time_start", GRATING_EPOCH)
+    rows = []
+    for (line, condition, fish, epoch_s), trial in tqdm(bouts.groupby(["line", "condition", "file", "epoch_s"]), desc="Searching trials"):
+        turns = (trial.category.isin(TURNS) & (trial.laterality == Laterality.IPSILATERAL)).sum()
+        if turns >= MIN_EVENTS and trial.proba.mean() >= MIN_PROBA:
+            rows.append({"line": line, "condition": condition, "file": fish, "epoch": trial.epoch_name.iloc[0], "epoch_s": epoch_s,
+                         "start_s": epoch_s, "stop_s": epoch_s + WINDOW_S, "turns": turns, "purity": turns / len(trial),
+                         "mean_proba": trial.proba.mean(), "sequence": " ".join(bouts_category_name_short[c] for c in trial.category)})
+    return pd.DataFrame(rows).sort_values(["purity", "turns"], ascending=False, ignore_index=True)
+
+
+STIMULI = {  # how to find, then rank last
+    "prey": (find_prey, ["purity", "j_turns"]), "looming": (find_looming, ["proba"]),
+    "pinwheel": (find_pinwheel, ["purity", "contra"]), "grating": (find_grating, ["purity", "turns"]),
+}
 
 
 def trace_quality(tracks: Tracks, start: float, stop: float) -> dict:
@@ -206,7 +260,7 @@ def rank(measured: pd.DataFrame, last: list) -> pd.DataFrame:
 
 
 def bounds(candidate: tuple) -> tuple:
-    """The window shown: from MARGIN_S before the stimulus onset to MARGIN_S after the divergent saccade."""
+    """The window shown: from MARGIN_S before the stimulus onset to MARGIN_S after the sequence's end (stop_s)."""
     return candidate.epoch_s - MARGIN_S[0], candidate.stop_s + MARGIN_S[1]
 
 
@@ -217,7 +271,7 @@ def draw(
     The tail angle over the two eye angles, with megabouts' bouts (shaded, named, their classification probability as a
     bar below, as in the overlay), the classified saccades (lines) and the stimulus onset (dashed, named on top); a bar
     just above or below the tail panel while the stimulus is on: on the side of the stimulus, where the tail angle of a
-    bout towards it goes (tail_left: the sign of the tail angle of leftward bouts).
+    bout towards it (an ipsilateral one) goes (tail_left: the sign of the tail angle of leftward bouts).
     """
     first, last = np.searchsorted(tracks.time_s, [start, stop])
     window = slice(first, last)
@@ -235,12 +289,12 @@ def draw(
     for s in tracks.saccades[(tracks.saccades.onset_s >= start) & (tracks.saccades.onset_s <= stop)].itertuples():
         color = SACCADE_CLASS_COLORS.get(int(s.cluster), "grey")
         ax_eyes.axvline(s.onset_s - start, color=color, lw=0.9)
-        name = " ".join(SHORT_WORDS.get(w, w) for w in SACCADE_NAMES.get(int(s.cluster), str(s.cluster)).split())
-        ax_eyes.text(s.onset_s - start, 0.5, name, color=color, fontsize=5, rotation=90, ha="right", va="center",
+        ax_eyes.text(s.onset_s - start, 0.5, short_saccade(s.cluster), color=color, fontsize=5, rotation=90, ha="right", va="center",
                      transform=ax_eyes.get_xaxis_transform())
     for ax in (ax_tail, ax_eyes):
         ax.axvline(epoch_s - start, color="black", lw=0.8, ls="--")
-    up = (tail_left > 0) == epoch.endswith("left")
+    ipsi_left = EPOCH_LATERALITY[(epoch, EventDirection.LEFT)] == Laterality.IPSILATERAL  # the rig's mirroring included
+    up = (tail_left > 0) == ipsi_left
     for y, side in ((1.0, "L" if tail_left > 0 else "R"), (0.0, "R" if tail_left > 0 else "L")):
         ax_tail.text(1.01, y, side, fontsize=5.5, ha="left", va="center", transform=ax_tail.transAxes)
     ax_tail.axvspan(epoch_s - start, min(epoch_stop_s, stop) - start, *((1.01, 1.04) if up else (-0.07, -0.04)), color="0.2", lw=0, clip_on=False)
