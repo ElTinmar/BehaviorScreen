@@ -271,7 +271,8 @@ def draw(
     The tail angle over the two eye angles, with megabouts' bouts (shaded, named, their classification probability as a
     bar below, as in the overlay), the classified saccades (lines) and the stimulus onset (dashed, named on top); a bar
     just above or below the tail panel while the stimulus is on: on the side of the stimulus, where the tail angle of a
-    bout towards it (an ipsilateral one) goes (tail_left: the sign of the tail angle of leftward bouts).
+    bout towards it (an ipsilateral one) goes (tail_left: the sign of the tail angle of leftward bouts); above for a
+    stimulus without a side.
     """
     first, last = np.searchsorted(tracks.time_s, [start, stop])
     window = slice(first, last)
@@ -293,8 +294,8 @@ def draw(
                      transform=ax_eyes.get_xaxis_transform())
     for ax in (ax_tail, ax_eyes):
         ax.axvline(epoch_s - start, color="black", lw=0.8, ls="--")
-    ipsi_left = EPOCH_LATERALITY[(epoch, EventDirection.LEFT)] == Laterality.IPSILATERAL  # the rig's mirroring included
-    up = (tail_left > 0) == ipsi_left
+    side = EPOCH_LATERALITY.get((epoch, EventDirection.LEFT), Laterality.NONDIRECTIONAL)  # the rig's mirroring included
+    up = side == Laterality.NONDIRECTIONAL or (tail_left > 0) == (side == Laterality.IPSILATERAL)
     for y, side in ((1.0, "L" if tail_left > 0 else "R"), (0.0, "R" if tail_left > 0 else "L")):
         ax_tail.text(1.01, y, side, fontsize=5.5, ha="left", va="center", transform=ax_tail.transAxes)
     ax_tail.axvspan(epoch_s - start, min(epoch_stop_s, stop) - start, *((1.01, 1.04) if up else (-0.07, -0.04)), color="0.2", lw=0, clip_on=False)
