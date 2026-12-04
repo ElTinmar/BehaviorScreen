@@ -1,0 +1,117 @@
+"""
+Showcase of three rungs of the prey capture ladder (ipsilateral J-turns): the homogeneous Poisson rung, the best Poisson
+rung (stimulus-locked rate, no gains) and the best renewal rung, the best by AIC. One row per rung: its rate in three
+trials against the data, time rescaling, events per trial and gap after an event; on the right, their AICs.
+
+    python -m BehaviorScreen.screen.side_analysis.ladder_showcase -d <data root> <models folder> <output folder>
+
+models folder: <control fits>/prey_capture_ipsi/models of a finished fit run (fit_records.json, model_comparison_table.csv).
+Each rung's GOF replicates are read from its gof_replicates folder, and computed there if missing or stale.
+"""
+import argparse
+from pathlib import Path
+from typing import Callable, Dict
+
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+from scipy.optimize import OptimizeResult
+
+from BehaviorScreen.point_process.dataset import PointProcessDataset
+from BehaviorScreen.point_process.diagnostics import INK, SERIES
+from BehaviorScreen.point_process.point_process import PointProcess
+from BehaviorScreen.screen.control_models.model_config import get_model_config
+from BehaviorScreen.screen.control_models.run_analysis import add_data_arguments, make_loaders
+from BehaviorScreen.screen.control_models.tasks import load_fitted_params, rung_folder
+
+EXPERIMENT = "prey_capture_ipsi"
+ROLES: Dict[str, Callable[[str], bool]] = {  # which rungs (by model name) compete for each row, the best AIC kept
+    "Homogeneous Poisson": lambda name: name == "Poisson Homogeneous λ",
+    "Best Poisson": lambda name: name.startswith("Poisson ") and "Homogeneous" not in name,
+    "Best renewal": lambda name: "Renewal" in name,
+}
+N_TRIALS_SHOWN = 3  # first, middle and last trial
+REBIN = 10  # dataset bins per bin of the trial rates (0.05 s -> 0.5 s)
+GOF_REPLICATES = 100  # as the fit run's dashboards
+
+
+def chosen_rungs(model_dir: Path) -> Dict[str, int]:
+    """The rung of each role: the one of best AIC among those it admits."""
+    table = pd.read_csv(model_dir / "model_comparison_table.csv").dropna(subset=["AIC"])
+    return {role: int(table[table["Model Name"].map(admits)].sort_values("AIC")["Rung"].iloc[0]) for role, admits in ROLES.items()}
+
+
+def fitted(model: PointProcess, model_dir: Path, dataset: PointProcessDataset) -> PointProcess:
+    params = load_fitted_params(model_dir, model.name)
+    model.set_params(params)
+    model.fit_result = OptimizeResult(x=params, fun=model.nll(params, dataset), success=True)
+    return model
+
+
+def rebinned(rate: np.ndarray) -> np.ndarray:
+    n = rate.shape[-1] // REBIN * REBIN
+    return rate[..., :n].reshape(*rate.shape[:-1], -1, REBIN).mean(axis=-1)
+
+
+def plot_trials(model: PointProcess, dataset: PointProcessDataset, ax: plt.Axes) -> None:
+    """The rate of the first, middle and last trial over time: the data (dots) and the model (lines, simulated with history)."""
+    observed = rebinned(model.described(dataset).time_trial_histogram_hz)
+    expected = rebinned(model.simulated_rate(dataset) if model.uses_history else model.compute_expected_rate(dataset))
+    t = rebinned(dataset.t_centers[None])[0]
+    for color, trial in zip(SERIES, np.linspace(0, dataset.num_trials - 1, N_TRIALS_SHOWN).round().astype(int)):
+        ax.plot(t, observed[trial], "o", color=color, ms=2.5, alpha=0.6)
+        ax.plot(t, expected[trial], color=color, lw=1.5, label=f"Trial {trial + 1}")
+    ax.set_ylim(bottom=0)
+    ax.set_title("Rate in three trials\ndots: data, lines: model")
+    ax.set_xlabel("Time in trial (s)")
+    ax.set_ylabel("Rate (Hz)")
+    ax.legend(loc="upper right", fontsize=8, frameon=False)
+
+
+def plot_aic(aic: pd.Series, ax: plt.Axes) -> None:
+    """How much each rung lowers the AIC of the homogeneous rung, one bar per row of the figure."""
+    gain = aic["Homogeneous Poisson"] - aic
+    y = np.arange(len(gain))[::-1]
+    ax.barh(y, gain, color=INK, height=0.4)
+    for row, value in zip(y, gain):
+        ax.text(value, row, f" {value:,.0f}", va="center", fontsize=9)
+    ax.set_yticks(y, gain.index)
+    ax.set(xlim=(min(0, gain.min()), 1.25 * gain.max()), ylim=(-0.5, len(gain) - 0.5))  # a bar level with each row
+    ax.set_title("AIC below the homogeneous rung")
+    ax.set_xlabel("ΔAIC")
+    ax.spines[["top", "right"]].set_visible(False)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    add_data_arguments(parser, required=True)
+    parser.add_argument("models", type=Path, help="The experiment's models folder of a finished fit run.")
+    parser.add_argument("output", type=Path, help="Folder of the figure.")
+    args = parser.parse_args()
+    config = get_model_config()[EXPERIMENT]
+    dataset = make_loaders(args)(config["events"]).prepare_dataset(**config["dataset"])
+    rungs = chosen_rungs(args.models)
+    models = {role: fitted(config["models"][rung], args.models, dataset) for role, rung in rungs.items()}
+
+    fig = plt.figure(figsize=(22, 4.2 * len(models)), layout="constrained")
+    grid = fig.add_gridspec(len(models), 5, width_ratios=[1.3, 1, 1, 1, 0.8])
+    for row, (role, model) in enumerate(models.items()):
+        folder = rung_folder(rungs[role], model)
+        print(f"{role}: {folder} ({model.name})")
+        gof = model.parametric_gof_bootstrap(dataset, n_boot=GOF_REPLICATES, store=args.models / folder / "gof_replicates")
+        axes = [fig.add_subplot(grid[row, column]) for column in range(4)]
+        plot_trials(model, dataset, axes[0])
+        model.plot_panel_calibration(gof, axes[1])
+        model.plot_panel_stream_counts(gof, axes[2])
+        model.plot_panel_post_event_gaps(gof, axes[3])
+        axes[0].set_ylabel(f"{role}, rung {rungs[role]}\n\nRate (Hz)", fontsize=11)
+    plot_aic(pd.Series({role: model.aic for role, model in models.items()}), fig.add_subplot(grid[:, 4]))
+    args.output.mkdir(parents=True, exist_ok=True)
+    plt.rcParams["svg.fonttype"] = "none"
+    for suffix in ("svg", "png"):
+        fig.savefig(args.output / f"{EXPERIMENT}_ladder_showcase.{suffix}", dpi=200)
+    print(f"Saved {args.output / EXPERIMENT}_ladder_showcase.svg and .png")
+
+
+if __name__ == "__main__":
+    main()
