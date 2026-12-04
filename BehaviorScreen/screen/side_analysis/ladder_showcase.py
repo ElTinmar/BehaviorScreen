@@ -22,6 +22,8 @@ from typing import Any, Callable, Tuple
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from matplotlib.lines import Line2D
+from matplotlib.transforms import blended_transform_factory
 from scipy.optimize import OptimizeResult
 
 from BehaviorScreen.point_process.dataset import PointProcessDataset
@@ -53,7 +55,7 @@ REBIN = 2  # dataset bins per bin of the trial rates (0.05 s -> 0.1 s)
 GOF_REPLICATES = 100  # as the fit run's dashboards
 PREY_ARC_DEG = (20, 90)  # the prey's sweep, from and to (PREY_STIM_FREQ: its speed over twice its span)
 PEAK_WINDOW = 0.05  # of a sweep, on each side of a peak: the stretch of the prey's path marked around it
-PEAK_LW = 3.5  # the marked stretches, on the curve and on the y axis
+PEAK_LW = 2.0  # the marked stretches, on the curve and on the y axis
 OUTWARD, BACK = "#7b4fb3", "#1baf7a"  # the prey's direction there (not blue: the data's, nor orange: the repetitions')
 STIMULUS_HEIGHT = 0.35  # the stimulus row's height, in rung rows
 RATE_WIDTH = 2.6  # the rate panels' width, in heights (the other panels are square)
@@ -184,7 +186,8 @@ def plot_stimulus(ax: plt.Axes) -> None:
     """The prey's azimuth over the rate panels' time (ZebVR's cosine sweep, from trial start)."""
     t = np.linspace(0, TIME_SHOWN_S, 2000)
     ax.plot(t, prey_azimuth(t), color=INK, lw=1.2)
-    ax.set(ylabel="Prey\nazimuth (°)", yticks=PREY_ARC_DEG)
+    ax.set(ylabel="Prey\nazimuth (°)", yticks=np.arange(PREY_ARC_DEG[0], PREY_ARC_DEG[1] + 1, 10))
+    ax.tick_params(axis="y", labelsize=8)
     ax.set_title("Prey stimulus, and the rate (right and left averaged)", fontsize=11)
     style(ax)
     ax.tick_params(labelbottom=False)
@@ -233,17 +236,21 @@ def mark_peak_windows(ax: plt.Axes, peaks: np.ndarray) -> None:
 
 def mark_peaks(model: PointProcess, axes: list) -> None:
     """
-    Faint vertical lines at the peaks of the model's stimulus-locked wave, (sin(wt + phi1) + sin(2wt + phi2)) / 2, on
-    every axes: its highest (solid) and, if it has one, its other peak per sweep (dotted).
+    Faint vertical lines at the peaks of the model's stimulus-locked wave, (sin(wt + phi1) + sin(2wt + phi2)) / 2,
+    unbroken from the top axes (the stimulus) to the bottom one, behind them all (their time axes shared, the figure
+    laid out): its highest (solid) and, if it has one, its other peak per sweep (dotted).
     """
     omega = 2 * np.pi * PREY_STIM_FREQ
     peaks = wave_peaks(model.param_dict_["phi1"], model.param_dict_["phi2"])
     mark_peak_windows(axes[0], peaks)
+    fig = axes[0].figure
+    across = blended_transform_factory(axes[0].transData, fig.transFigure)
+    bottom, top = axes[-1].get_position().y0, axes[0].get_position().y1
+    for ax in axes:
+        ax.patch.set_visible(False)
     for rank, peak in enumerate(peaks):
-        ls = "-" if rank == 0 else ":"
         for t in np.arange(peak, omega * TIME_SHOWN_S, 2 * np.pi) / omega:
-            for ax in axes:
-                ax.axvline(t, color=INK, alpha=0.2, lw=0.8, ls=ls, zorder=0)
+            fig.add_artist(Line2D([t, t], [bottom, top], transform=across, color=INK, alpha=0.2, lw=0.8, ls="-" if rank == 0 else ":", zorder=0))
 
 
 def plot_aic(aic: pd.Series, ax: plt.Axes) -> None:
@@ -304,8 +311,6 @@ def main() -> None:
             if row < len(models) - 1:
                 ax.set_xlabel("")
     shutil.rmtree(scratch)
-    best = min((model for model, _ in models.values() if "phi1" in model.param_names), key=lambda m: m.aic)
-    mark_peaks(best, stimulus + rate_axes)
     plot_aic(pd.Series({role: model.aic for role, (model, _) in models.items()}), fig.add_subplot(grid[1:, 4]))
     fig.get_layout_engine().set(hspace=0.1)
     fig.align_ylabels(fig.axes)
@@ -314,6 +319,8 @@ def main() -> None:
     rate = rate_axes[0].get_position()
     for ax in stimulus:
         ax.set_position([rate.x0, ax.get_position().y0, rate.width, ax.get_position().height])
+    best = min((model for model, _ in models.values() if "phi1" in model.param_names), key=lambda m: m.aic)
+    mark_peaks(best, stimulus + rate_axes)
     args.output.mkdir(parents=True, exist_ok=True)
     plt.rcParams["svg.fonttype"] = "none"
     for suffix in ("svg", "png"):
