@@ -1,7 +1,8 @@
 """
-Showcase of three rungs of the prey capture ladder (ipsilateral J-turns): the homogeneous Poisson rung, the best Poisson
-rung (stimulus-locked rate, no gains) and the renewal rung with fish and trial gains (RUNGS). One row per rung: its rate in three
-trials against the data, time rescaling, events per trial and gap after an event; on the right, their AICs.
+Showcase of four rungs of the prey capture ladder (ipsilateral J-turns): the homogeneous Poisson rung, the best Poisson
+rung (stimulus-locked rate, no gains), it with fish and trial gains, and the renewal rung with those gains (RUNGS). One
+row per rung: its rate in three repetitions against the data, time rescaling, events per trial and gap after an event;
+on the right, their AICs.
 
     python -m BehaviorScreen.screen.side_analysis.ladder_showcase -d <data root> <models folder> <output folder>
 
@@ -11,13 +12,13 @@ Each rung's GOF replicates are read from its gof_replicates folder: a rung witho
 import argparse
 import json
 import pickle
+import warnings
 from pathlib import Path
 from typing import Any, Callable, Tuple
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from scipy.optimize import OptimizeResult
 
 from BehaviorScreen.point_process.dataset import PointProcessDataset
 from BehaviorScreen.point_process.diagnostics import INK, SERIES
@@ -26,19 +27,21 @@ from BehaviorScreen.point_process.gof import CHECKS
 from BehaviorScreen.point_process.point_process import PointProcess
 from BehaviorScreen.screen.control_models.model_config import get_model_config
 from BehaviorScreen.screen.control_models.run_analysis import add_data_arguments, make_loaders
-from BehaviorScreen.screen.control_models.tasks import load_fitted_params, rung_folder
+from BehaviorScreen.screen.control_models.tasks import load_fit_records, reuse_saved_fit, rung_folder
 
 EXPERIMENT = "prey_capture_ipsi"
-RUNGS = {"Homogeneous Poisson": 0, "Best Poisson": 5, "Renewal": 15}  # one row each; 5: Peak_Baseline_Ripple, 15: fish and trial gains
-N_TRIALS_SHOWN = 3  # first, middle and last trial
+RUNGS = {"Homogeneous Poisson": 0, "Best Poisson": 5, "Poisson, fish and trial gains": 13, "Renewal": 15}
+# one row each; 5: Peak_Baseline_Ripple, 13: it with fish and trial gains, 15: those gains on a renewal
+N_SHOWN = 3  # first, middle and last repetition (a right and a left trial)
 REBIN = 10  # dataset bins per bin of the trial rates (0.05 s -> 0.5 s)
 GOF_REPLICATES = 100  # as the fit run's dashboards
 
 
 def fitted(model: PointProcess, model_dir: Path, dataset: PointProcessDataset) -> PointProcess:
-    params = load_fitted_params(model_dir, model.name)
-    model.set_params(params)
-    model.fit_result = OptimizeResult(x=params, fun=model.nll(params, dataset), success=True)
+    """The model at its saved fit, if the current code and data reproduce its saved NLL (as a fit run checks)."""
+    verdict = reuse_saved_fit(model, load_fit_records(model_dir).get(model.name), dataset)
+    if not verdict.startswith("reused"):
+        raise RuntimeError(f"{model.name}: {verdict.replace(': refitting', '')}; refit it first")
     return model
 
 
@@ -79,16 +82,39 @@ def rebinned(rate: np.ndarray) -> np.ndarray:
     return rate[..., :n].reshape(*rate.shape[:-1], -1, REBIN).mean(axis=-1)
 
 
-def plot_trials(model: PointProcess, dataset: PointProcessDataset, ax: plt.Axes) -> None:
-    """The rate of the first, middle and last trial over time: the data (dots) and the model (lines, simulated with history)."""
-    observed = rebinned(model.described(dataset).time_trial_histogram_hz)
-    expected = rebinned(model.simulated_rate(dataset) if model.uses_history else model.compute_expected_rate(dataset))
-    t = rebinned(dataset.t_centers[None])[0]
-    for color, trial in zip(SERIES, np.linspace(0, dataset.num_trials - 1, N_TRIALS_SHOWN).round().astype(int)):
-        ax.plot(t, observed[trial], "o", color=color, ms=2.5, alpha=0.6)
-        ax.plot(t, expected[trial], color=color, lw=1.5, label=f"Trial {trial + 1}")
+def fish_repetition_rates(dataset: PointProcessDataset) -> np.ndarray:
+    """
+    Each fish's rate (Hz) per repetition and bin of REBIN dataset bins: its right and left trial averaged (trials 2k and
+    2k + 1 in presentation order), over its valid ones; NaN without one.
+    """
+    width = REBIN * dataset.binning_dt
+    n_bins = int(round(dataset.duration_s / width))
+    counts = np.zeros((dataset.num_fish, dataset.num_trials, n_bins))
+    np.add.at(counts, (dataset.event_fish_idx, dataset.event_trials_idx, np.minimum((dataset.event_times / width).astype(int), n_bins - 1)), 1)
+    counts[~dataset.fish_trial_mask] = np.nan
+    with warnings.catch_warnings():  # a fish without a valid trial in a repetition: NaN
+        warnings.simplefilter("ignore", RuntimeWarning)
+        return np.nanmean(counts.reshape(dataset.num_fish, -1, 2, n_bins), axis=2) / width
+
+
+def plot_repetitions(model: PointProcess, dataset: PointProcessDataset, ax: plt.Axes) -> None:
+    """
+    The rate over time in the first, middle and last repetition (right and left trial averaged): the data's mean over
+    fish with its standard error (band), and the model's (dashed; simulated with history).
+    """
+    observed = fish_repetition_rates(model.described(dataset))
+    n = np.sum(np.isfinite(observed), axis=0)
+    mean, sem = np.nanmean(observed, axis=0), np.nanstd(observed, axis=0, ddof=1) / np.sqrt(n)
+    surface = rebinned(model.simulated_rate(dataset) if model.uses_history else model.compute_expected_rate(dataset))
+    weights = dataset.n_fish_per_trial.reshape(-1, 2)
+    expected = np.einsum("rs,rsb->rb", weights, surface.reshape(len(weights), 2, -1)) / weights.sum(axis=1, keepdims=True)
+    t = (np.arange(mean.shape[1]) + 0.5) * REBIN * dataset.binning_dt
+    for color, repetition in zip(SERIES, np.linspace(0, len(mean) - 1, N_SHOWN).round().astype(int)):
+        ax.fill_between(t, mean[repetition] - sem[repetition], mean[repetition] + sem[repetition], color=color, alpha=0.25, lw=0)
+        ax.plot(t, mean[repetition], color=color, lw=1.5, label=f"Repetition {repetition + 1}")
+        ax.plot(t, expected[repetition], color=color, lw=1.2, ls="--")
     ax.set_ylim(bottom=0)
-    ax.set_title("Rate in three trials\ndots: data, lines: model")
+    ax.set_title("Rate in three repetitions (right and left averaged)\ndata: mean ± s.e.m. over fish; dashed: model")
     ax.set_xlabel("Time in trial (s)")
     ax.set_ylabel("Rate (Hz)")
     ax.legend(loc="upper right", fontsize=8, frameon=False)
@@ -125,7 +151,7 @@ def main() -> None:
         print(f"{role}: {folder} ({model.name})")
         gof = model.parametric_gof_bootstrap(dataset, n_boot=GOF_REPLICATES, store=saved_replicates(args.models / folder / "gof_replicates", model, dataset))
         axes = [fig.add_subplot(grid[row, column]) for column in range(4)]
-        plot_trials(model, dataset, axes[0])
+        plot_repetitions(model, dataset, axes[0])
         model.plot_panel_calibration(gof, axes[1])
         model.plot_panel_stream_counts(gof, axes[2])
         model.plot_panel_post_event_gaps(gof, axes[3])
