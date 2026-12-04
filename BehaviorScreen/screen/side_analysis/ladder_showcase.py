@@ -38,7 +38,7 @@ RUNGS = {"Homogeneous Poisson": 0, "Best Poisson": 5, "Poisson, fish and trial g
 # one row each; 5: Peak_Baseline_Ripple, 13: it with fish and trial gains, 15: those gains on a renewal
 N_SHOWN = 2  # first and last repetition (a right and a left trial each)
 REPETITION_COLORS = plt.get_cmap("YlOrBr")  # light to dark: first to last repetition (blue is the other panels' data)
-REBIN = 5  # dataset bins per bin of the trial rates (0.05 s -> 0.25 s)
+REBIN = 2  # dataset bins per bin of the trial rates (0.05 s -> 0.1 s)
 GOF_REPLICATES = 100  # as the fit run's dashboards
 COLUMNS = ["Rate (right and left averaged)", "Time rescaling (KS plot)", "Events per trial", "Inter-event intervals"]
 
