@@ -1,7 +1,7 @@
 """
 Showcase of four rungs of the prey capture ladder (ipsilateral J-turns): the homogeneous Poisson rung, the best Poisson
 rung (stimulus-locked rate, no gains), it with fish and trial gains, and the renewal rung with those gains (RUNGS). One
-row per rung: its rate in three repetitions against the data, time rescaling, events per trial and gap after an event;
+row per rung: its rate in the first and last repetitions against the data, time rescaling, events per trial and gap after an event;
 on the right, their AICs.
 
     python -m BehaviorScreen.screen.side_analysis.ladder_showcase -d <data root> <models folder> <output folder>
@@ -36,7 +36,7 @@ from BehaviorScreen.screen.control_models.tasks import load_fit_records, reuse_s
 EXPERIMENT = "prey_capture_ipsi"
 RUNGS = {"Homogeneous Poisson": 0, "Best Poisson": 5, "Poisson, fish and trial gains": 13, "Renewal": 15}
 # one row each; 5: Peak_Baseline_Ripple, 13: it with fish and trial gains, 15: those gains on a renewal
-N_SHOWN = 3  # first, middle and last repetition (a right and a left trial)
+N_SHOWN = 2  # first and last repetition (a right and a left trial each)
 REPETITION_COLORS = plt.get_cmap("YlOrBr")  # light to dark: first to last repetition (blue is the other panels' data)
 REBIN = 5  # dataset bins per bin of the trial rates (0.05 s -> 0.25 s)
 GOF_REPLICATES = 100  # as the fit run's dashboards
@@ -118,24 +118,22 @@ def fish_repetition_rates(dataset: PointProcessDataset) -> np.ndarray:
 
 def plot_repetitions(model: PointProcess, dataset: PointProcessDataset, ax: plt.Axes) -> None:
     """
-    The rate over time in the first, middle and last repetition (right and left trial averaged), light to dark: the
-    data's mean over fish ± its standard error (band) and the model's (line; simulated with history).
+    The rate over time in the first and last repetition (right and left trial averaged), light to dark: the
+    data's mean over fish (solid) and the model's (dashed; simulated with history).
     """
-    observed = fish_repetition_rates(model.described(dataset))
-    n = np.sum(np.isfinite(observed), axis=0)
-    mean, sem = np.nanmean(observed, axis=0), np.nanstd(observed, axis=0, ddof=1) / np.sqrt(n)
+    observed = np.nanmean(fish_repetition_rates(model.described(dataset)), axis=0)
     surface = rebinned(model.simulated_rate(dataset) if model.uses_history else model.compute_expected_rate(dataset))
     weights = dataset.n_fish_per_trial.reshape(-1, 2)
     expected = np.einsum("rs,rsb->rb", weights, surface.reshape(len(weights), 2, -1)) / weights.sum(axis=1, keepdims=True)
-    t = (np.arange(mean.shape[1]) + 0.5) * REBIN * dataset.binning_dt
-    shown = np.linspace(0, len(mean) - 1, N_SHOWN).round().astype(int)
-    for color, repetition in zip(REPETITION_COLORS(np.linspace(0.4, 0.95, N_SHOWN)), shown):
-        ax.fill_between(t, mean[repetition] - sem[repetition], mean[repetition] + sem[repetition], color=color, alpha=0.35, lw=0)
-        ax.plot(t, expected[repetition], color=color, lw=1.5, label=f"Repetition {repetition + 1}")
+    t = (np.arange(observed.shape[1]) + 0.5) * REBIN * dataset.binning_dt
+    shown = np.linspace(0, len(observed) - 1, N_SHOWN).round().astype(int)
+    for color, repetition in zip(REPETITION_COLORS(np.linspace(0.45, 0.95, N_SHOWN)), shown):
+        ax.plot(t, observed[repetition], color=color, lw=1.2, label=f"Repetition {repetition + 1}")
+        ax.plot(t, expected[repetition], color=color, lw=1.5, ls="--")
     ax.set_ylim(bottom=0)
     ax.set_xlabel("Time in trial (s)")
-    ax.fill_between([], [], color=INK, alpha=0.35, lw=0, label="Data, mean ± s.e.m. over fish")
-    ax.plot([], [], color=INK, lw=1.5, label="Model")
+    ax.plot([], [], color=INK, lw=1.2, label="Data, mean over fish")
+    ax.plot([], [], color=INK, lw=1.5, ls="--", label="Model")
     ax.legend(loc="upper right", fontsize=8, frameon=False)
 
 
