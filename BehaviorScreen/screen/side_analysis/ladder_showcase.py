@@ -25,7 +25,7 @@ import pandas as pd
 from scipy.optimize import OptimizeResult
 
 from BehaviorScreen.point_process.dataset import PointProcessDataset
-from BehaviorScreen.point_process.diagnostics import INK, SERIES
+from BehaviorScreen.point_process.diagnostics import BAND, INK, OBSERVED
 from BehaviorScreen.point_process import gof
 from BehaviorScreen.point_process.gof import CHECKS
 from BehaviorScreen.point_process.point_process import PointProcess
@@ -35,6 +35,16 @@ from BehaviorScreen.screen.control_models.tasks import load_fit_records, reuse_s
 
 EXPERIMENT = "prey_capture_ipsi"
 RUNGS = {"Homogeneous Poisson": 0, "Best Poisson": 5, "Poisson, fish and trial gains": 13, "Renewal": 15}
+FORMULAS = {  # each row's model, building on the one above (the rungs' full formulas: their latex_formula)
+    "Homogeneous Poisson": r"$\lambda = B$",
+    "Best Poisson": r"$\lambda = \lambda_{stim}(t, m) = \left(A e^{-t/\tau} e^{\alpha_{peak} m} + B e^{\alpha_{baseline} m}\right)"
+                    r"\left(1 + d(m)\,\frac{\sin(\omega t + \phi_1) + \sin(2\omega t + \phi_2)}{2}\right)$"
+                    r"  (t: time in trial, m: repetition, d: the ripple's depth)",
+    "Poisson, fish and trial gains": r"$\lambda = g_f\,h_{fm}\,\lambda_{stim}(t, m),\quad g_f \sim \Gamma(r, r),\ h_{fm} \sim \Gamma(a, a)$",
+    "Renewal": r"$\lambda = \rho(\Delta t_b)\,\lambda_{stim}(t, m)\,\left(g_f h_{fm} + E(\Delta t_e)\right),\quad"
+               r"\rho = 1 - e^{-(\Delta t_b/\tau_r)^k},\ E = A_{burst}\,\frac{\Delta t_e}{t_p}\,e^{1 - \Delta t_e/t_p}$"
+               r"  ($\Delta t_b$, $\Delta t_e$: time since the last bout, the last J-turn)",
+}
 # one row each; 5: Peak_Baseline_Ripple, 13: it with fish and trial gains, 15: those gains on a renewal
 N_SHOWN = 2  # first and last repetition (a right and a left trial each)
 REPETITION_COLORS = plt.get_cmap("YlOrBr")  # light to dark: first to last repetition (blue is the other panels' data)
@@ -42,7 +52,10 @@ TIME_SHOWN_S = 10.0  # the rate panels' time axis: the start of the trial
 REBIN = 2  # dataset bins per bin of the trial rates (0.05 s -> 0.1 s)
 GOF_REPLICATES = 100  # as the fit run's dashboards
 PREY_ARC_DEG = (20, 90)  # the prey's sweep, from and to (PREY_STIM_FREQ: its speed over twice its span)
-STIMULUS_HEIGHT = 0.6  # the stimulus row's height, in rung rows
+PEAK_WINDOW = 0.05  # of a sweep, on each side of a peak: the stretch of the prey's path marked around it
+PEAK_LW = 3.5  # the marked stretches, on the curve and on the y axis
+OUTWARD, BACK = "#7b4fb3", "#1baf7a"  # the prey's direction there (not blue: the data's, nor orange: the repetitions')
+STIMULUS_HEIGHT = 0.35  # the stimulus row's height, in rung rows
 RATE_WIDTH = 2.6  # the rate panels' width, in heights (the other panels are square)
 COLUMNS = ["", "Time rescaling (KS plot)", "Events per trial", "Inter-event intervals"]
 
@@ -149,31 +162,88 @@ def style(ax: plt.Axes) -> None:
     ax.spines[["top", "right"]].set_visible(False)
 
 
-def plot_stimulus(position: plt.Axes, phase: plt.Axes) -> None:
-    """The prey's azimuth and its phase over the rate panels' time (ZebVR's cosine sweep, from trial start)."""
+def plot_counts(gof: dict, ax: plt.Axes) -> None:
+    """
+    Events per trial up to the data's 99th percentile, as the inter-event panel: the replicates' 95% band and median
+    (grey, dashed) and the data (blue), on a square-root scale that keeps the tail readable.
+    """
+    observed = gof["observed"]["stream_counts"]
+    k_max = int(np.percentile(observed, 99))
+    share = lambda counts: np.bincount(counts[counts <= k_max], minlength=k_max + 1) / len(counts)
+    lower, median, upper = np.percentile([share(rep["stream_counts"]) for rep in gof["replicates"]], [2.5, 50, 97.5], axis=0)
+    edges = np.arange(k_max + 2) - 0.5
+    ax.fill_between(edges, np.append(lower, lower[-1]), np.append(upper, upper[-1]), step="post", color=BAND, alpha=0.35, lw=0, label="Bootstrap 95% band")
+    ax.stairs(median, edges, color=INK, lw=1, ls="--", label="Bootstrap median")
+    ax.stairs(share(observed), edges, color=OBSERVED, lw=2, label="Observed")
+    ax.set_yscale("function", functions=(np.sqrt, np.square))
+    ax.set(xlim=(edges[0], edges[-1]), ylim=(0, None), xlabel="Events in trial", ylabel="Fraction of trials")
+    ax.legend(loc="upper right", fontsize=8, frameon=False)
+
+
+def plot_stimulus(ax: plt.Axes) -> None:
+    """The prey's azimuth over the rate panels' time (ZebVR's cosine sweep, from trial start)."""
     t = np.linspace(0, TIME_SHOWN_S, 2000)
-    cycle = PREY_STIM_FREQ * t
+    ax.plot(t, prey_azimuth(t), color=INK, lw=1.2)
+    ax.set(ylabel="Prey\nazimuth (°)", yticks=PREY_ARC_DEG)
+    ax.set_title("Prey stimulus, and the rate (right and left averaged)", fontsize=11)
+    style(ax)
+    ax.tick_params(labelbottom=False)
+
+
+def wave_peaks(phi1: float, phi2: float) -> np.ndarray:
+    """
+    The maxima over a sweep (theta = w t in [0, 2 pi)) of sin(theta + phi1) + sin(2 theta + phi2), highest first: where
+    its derivative cos(theta + phi1) + 2 cos(2 theta + phi2) vanishes, the roots z = e^(i theta) on the unit circle of
+    2 e^(i phi2) z^4 + e^(i phi1) z^3 + e^(-i phi1) z + 2 e^(-i phi2), with a negative second derivative.
+    """
+    a, b = np.exp(1j * phi1), np.exp(1j * phi2)
+    z = np.roots([2 * b, a, 0, np.conj(a), 2 * np.conj(b)])
+    theta = np.angle(z[np.abs(np.abs(z) - 1) < 1e-6]) % (2 * np.pi)
+    theta = theta[-np.sin(theta + phi1) - 4 * np.sin(2 * theta + phi2) < 0]
+    return theta[np.argsort(-(np.sin(theta + phi1) + np.sin(2 * theta + phi2)))]
+
+
+def prey_azimuth(t: np.ndarray) -> np.ndarray:
+    """ZebVR's cosine sweep from the arc's start, from trial start."""
     start, stop = PREY_ARC_DEG
-    position.plot(t, start + (stop - start) * (1 - np.cos(2 * np.pi * cycle)) / 2, color=INK, lw=1.2)
-    phase.plot(t, 2 * np.pi * (cycle % 1), color=INK, lw=1.2)
-    position.set(ylabel="Prey\nazimuth (°)", yticks=PREY_ARC_DEG)
-    phase.set(ylabel="Phase (rad)", yticks=[0, np.pi, 2 * np.pi], yticklabels=["0", "π", "2π"])
-    position.set_title("Prey stimulus, and the rate (right and left averaged)", fontsize=11)
-    for ax in (position, phase):
-        style(ax)
-        ax.tick_params(labelbottom=False)
+    return start + (stop - start) * (1 - np.cos(2 * np.pi * PREY_STIM_FREQ * t)) / 2
 
 
-def mark_phases(model: PointProcess, axes: list) -> None:
-    """Faint vertical lines where the stimulus' phase equals the model's phi1 (solid) and phi2 (dotted), on every axes."""
+def mark_peak_windows(ax: plt.Axes, peaks: np.ndarray) -> None:
+    """
+    On the azimuth curve, PEAK_WINDOW of a sweep on each side of every peak, coloured by the prey's direction (out
+    towards the arc's stop, or back), and the azimuths they cover as bars of the same colours on the y axis.
+    """
+    period = 1 / PREY_STIM_FREQ
+    half = PEAK_WINDOW * period
+    on_y = ax.get_yaxis_transform()
+    for peak in peaks:
+        offsets = np.linspace(-half, half, 200)
+        t = peak / (2 * np.pi) * period + offsets
+        outward = np.sin(2 * np.pi * PREY_STIM_FREQ * t) > 0
+        for direction, color in ((True, OUTWARD), (False, BACK)):
+            if not (outward == direction).any():
+                continue
+            covered = prey_azimuth(t[outward == direction])
+            ax.plot([0, 0], [covered.min(), covered.max()], color=color, lw=PEAK_LW, transform=on_y, clip_on=False, solid_capstyle="butt", zorder=4)
+            for cycle in np.arange(0, TIME_SHOWN_S + period, period):
+                shown = np.where(outward == direction, prey_azimuth(t + cycle), np.nan)
+                ax.plot(t + cycle, shown, color=color, lw=PEAK_LW, solid_capstyle="butt", zorder=3)
+
+
+def mark_peaks(model: PointProcess, axes: list) -> None:
+    """
+    Faint vertical lines at the peaks of the model's stimulus-locked wave, (sin(wt + phi1) + sin(2wt + phi2)) / 2, on
+    every axes: its highest (solid) and, if it has one, its other peak per sweep (dotted).
+    """
     omega = 2 * np.pi * PREY_STIM_FREQ
-    for name, ls in (("phi1", "-"), ("phi2", ":")):
-        phase = model.param_dict_[name] % (2 * np.pi)
-        for t in np.arange(phase, omega * TIME_SHOWN_S, 2 * np.pi) / omega:
+    peaks = wave_peaks(model.param_dict_["phi1"], model.param_dict_["phi2"])
+    mark_peak_windows(axes[0], peaks)
+    for rank, peak in enumerate(peaks):
+        ls = "-" if rank == 0 else ":"
+        for t in np.arange(peak, omega * TIME_SHOWN_S, 2 * np.pi) / omega:
             for ax in axes:
                 ax.axvline(t, color=INK, alpha=0.2, lw=0.8, ls=ls, zorder=0)
-        axes[1].plot([], [], color=INK, alpha=0.4, lw=0.8, ls=ls, label=f"$\\phi_{name[-1]}$, best model by AIC")
-    axes[1].legend(loc="upper left", bbox_to_anchor=(1.0, 1.0), fontsize=8, frameon=False)
 
 
 def plot_aic(aic: pd.Series, ax: plt.Axes) -> None:
@@ -203,29 +273,27 @@ def main() -> None:
     scratch = Path(tempfile.mkdtemp())
 
     fig = plt.figure(figsize=(24, 3.6 * (len(models) + STIMULUS_HEIGHT)), layout="constrained")
-    grid = fig.add_gridspec(len(models) + 2, 5, width_ratios=[RATE_WIDTH, 1, 1, 1, 1], height_ratios=[STIMULUS_HEIGHT / 2] * 2 + [1] * len(models))
+    grid = fig.add_gridspec(len(models) + 1, 5, width_ratios=[RATE_WIDTH, 1, 1, 1, 1], height_ratios=[STIMULUS_HEIGHT] + [1] * len(models))
     stimulus = [fig.add_subplot(grid[0, 0])]
-    stimulus.append(fig.add_subplot(grid[1, 0], sharex=stimulus[0]))
-    plot_stimulus(*stimulus)
+    plot_stimulus(stimulus[0])
     rate_axes = []
     for row, (role, (model, _)) in enumerate(models.items()):
         folder = rung_folder(RUNGS[role], model)
         print(f"{role}: {folder} ({model.name})")
         store, n_boot, _ = replicate_copy(args.models / folder / "gof_replicates", model, dataset, scratch)
         gof = model.parametric_gof_bootstrap(dataset, n_boot=n_boot, store=store)
-        axes = [fig.add_subplot(grid[row + 2, 0], sharex=stimulus[0])] + [fig.add_subplot(grid[row + 2, column]) for column in range(1, 4)]
+        axes = [fig.add_subplot(grid[row + 1, 0], sharex=stimulus[0])] + [fig.add_subplot(grid[row + 1, column]) for column in range(1, 4)]
         plot_repetitions(model, dataset, axes[0])
         rate_axes.append(axes[0])
         model.plot_panel_calibration(gof, axes[1])
         for band in [c for c in axes[1].collections if c.get_label().startswith("Pointwise")]:  # the simultaneous envelope only: the KS test's
             band.remove()
         axes[1].legend(loc="upper left", fontsize=8, frameon=False)
-        model.plot_panel_stream_counts(gof, axes[2])
+        plot_counts(gof, axes[2])
         model.plot_panel_post_event_gaps(gof, axes[3])
         axes[0].set_ylabel(f"{role}\n\nIpsilateral J-turn rate (Hz)", fontsize=11)
+        axes[0].set_title(FORMULAS[role], loc="left", fontsize=10, pad=10)
         axes[1].set(xlabel="Model CDF (uniform)", ylabel="Empirical CDF")
-        axes[2].set_xticks(axes[2].get_xticks(), [t.get_text() if t.get_text().endswith("+") or int(t.get_text()) % 5 == 0 else ""
-                                                  for t in axes[2].get_xticklabels()])
         axes[3].set(xlabel="Inter-event interval (s)", ylabel="Fraction of intervals per decade")
         for column, ax in enumerate(axes):  # one style; column titles, legends and x labels once
             style(ax)
@@ -237,8 +305,9 @@ def main() -> None:
                 ax.set_xlabel("")
     shutil.rmtree(scratch)
     best = min((model for model, _ in models.values() if "phi1" in model.param_names), key=lambda m: m.aic)
-    mark_phases(best, stimulus + rate_axes)
-    plot_aic(pd.Series({role: model.aic for role, (model, _) in models.items()}), fig.add_subplot(grid[2:, 4]))
+    mark_peaks(best, stimulus + rate_axes)
+    plot_aic(pd.Series({role: model.aic for role, (model, _) in models.items()}), fig.add_subplot(grid[1:, 4]))
+    fig.get_layout_engine().set(hspace=0.1)
     fig.align_ylabels(fig.axes)
     fig.canvas.draw()  # laid out: the rate panels' width (fixed by their aspect) given to the stimulus rows, the layout frozen
     fig.set_layout_engine("none")
