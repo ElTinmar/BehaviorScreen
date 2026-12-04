@@ -1,16 +1,18 @@
 """
 Showcase of three rungs of the prey capture ladder (ipsilateral J-turns): the homogeneous Poisson rung, the best Poisson
-rung (stimulus-locked rate, no gains) and the best renewal rung, the best by AIC. One row per rung: its rate in three
+rung (stimulus-locked rate, no gains) and the renewal rung with fish and trial gains (RUNGS). One row per rung: its rate in three
 trials against the data, time rescaling, events per trial and gap after an event; on the right, their AICs.
 
     python -m BehaviorScreen.screen.side_analysis.ladder_showcase -d <data root> <models folder> <output folder>
 
-models folder: <control fits>/prey_capture_ipsi/models of a finished fit run (fit_records.json, model_comparison_table.csv).
-Each rung's GOF replicates are read from its gof_replicates folder, and computed there if missing or stale.
+models folder: <control fits>/prey_capture_ipsi/models of a finished fit run (fit_records.json).
+Each rung's GOF replicates are read from its gof_replicates folder: a rung without them stops the script (none are computed).
 """
 import argparse
+import json
+import pickle
 from pathlib import Path
-from typing import Callable, Dict
+from typing import Any, Callable, Tuple
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -19,26 +21,18 @@ from scipy.optimize import OptimizeResult
 
 from BehaviorScreen.point_process.dataset import PointProcessDataset
 from BehaviorScreen.point_process.diagnostics import INK, SERIES
+from BehaviorScreen.point_process import gof
+from BehaviorScreen.point_process.gof import CHECKS
 from BehaviorScreen.point_process.point_process import PointProcess
 from BehaviorScreen.screen.control_models.model_config import get_model_config
 from BehaviorScreen.screen.control_models.run_analysis import add_data_arguments, make_loaders
 from BehaviorScreen.screen.control_models.tasks import load_fitted_params, rung_folder
 
 EXPERIMENT = "prey_capture_ipsi"
-ROLES: Dict[str, Callable[[str], bool]] = {  # which rungs (by model name) compete for each row, the best AIC kept
-    "Homogeneous Poisson": lambda name: name == "Poisson Homogeneous λ",
-    "Best Poisson": lambda name: name.startswith("Poisson ") and "Homogeneous" not in name,
-    "Best renewal": lambda name: "Renewal" in name,
-}
+RUNGS = {"Homogeneous Poisson": 0, "Best Poisson": 5, "Renewal": 15}  # one row each; 5: Peak_Baseline_Ripple, 15: fish and trial gains
 N_TRIALS_SHOWN = 3  # first, middle and last trial
 REBIN = 10  # dataset bins per bin of the trial rates (0.05 s -> 0.5 s)
 GOF_REPLICATES = 100  # as the fit run's dashboards
-
-
-def chosen_rungs(model_dir: Path) -> Dict[str, int]:
-    """The rung of each role: the one of best AIC among those it admits."""
-    table = pd.read_csv(model_dir / "model_comparison_table.csv").dropna(subset=["AIC"])
-    return {role: int(table[table["Model Name"].map(admits)].sort_values("AIC")["Rung"].iloc[0]) for role, admits in ROLES.items()}
 
 
 def fitted(model: PointProcess, model_dir: Path, dataset: PointProcessDataset) -> PointProcess:
@@ -46,6 +40,38 @@ def fitted(model: PointProcess, model_dir: Path, dataset: PointProcessDataset) -
     model.set_params(params)
     model.fit_result = OptimizeResult(x=params, fun=model.nll(params, dataset), success=True)
     return model
+
+
+def saved_replicates(store: Path, model: PointProcess, dataset: PointProcessDataset) -> Path:
+    """
+    store, if it holds GOF_REPLICATES replicates of the model's current fit on this data; raises otherwise, before the
+    bootstrap would delete them (it clears a store saved for anything else) and compute new ones.
+    """
+    key = json.loads((store / "key.json").read_text()) if (store / "key.json").exists() else {}
+    current = {"params": [float(p) for p in model.params_], "n_fish": dataset.num_fish, "n_events": len(dataset.event_times), "statistics": list(CHECKS)}
+    saved = sorted(store.glob("*.pkl"))
+    stale = [name for name, value in current.items() if key.get(name) != value]
+    if saved:  # a store adopted from before keys has the current key, whatever its replicates hold
+        with open(saved[0], "rb") as f:
+            statistics = pickle.load(f)[0]
+        missing = [name for name in CHECKS if name not in statistics]
+        if missing:
+            print(f"{store}: replicates from before the checks {missing}, left out of the p-values")
+    if stale or len(saved) < GOF_REPLICATES:
+        raise RuntimeError(f"{store}: no {GOF_REPLICATES} GOF replicates of {model.name} as fitted now "
+                           f"({len(saved)} saved, differing: {stale or 'none'}); run its dashboard first")
+    return store
+
+
+def without_newer_checks(refit: Callable) -> Callable:
+    """refit_replicates whose replicates, saved before some checks existed, have NaN for those (no p-value)."""
+    def replicates(*args: Any, **kwargs: Any) -> Tuple[list, list]:
+        values, errors = refit(*args, **kwargs)
+        return [{name: np.nan for name in CHECKS} | value for value in values], errors
+    return replicates
+
+
+gof.refit_replicates = without_newer_checks(gof.refit_replicates)
 
 
 def rebinned(rate: np.ndarray) -> np.ndarray:
@@ -90,21 +116,20 @@ def main() -> None:
     args = parser.parse_args()
     config = get_model_config()[EXPERIMENT]
     dataset = make_loaders(args)(config["events"]).prepare_dataset(**config["dataset"])
-    rungs = chosen_rungs(args.models)
-    models = {role: fitted(config["models"][rung], args.models, dataset) for role, rung in rungs.items()}
+    models = {role: fitted(config["models"][rung], args.models, dataset) for role, rung in RUNGS.items()}
 
     fig = plt.figure(figsize=(22, 4.2 * len(models)), layout="constrained")
     grid = fig.add_gridspec(len(models), 5, width_ratios=[1.3, 1, 1, 1, 0.8])
     for row, (role, model) in enumerate(models.items()):
-        folder = rung_folder(rungs[role], model)
+        folder = rung_folder(RUNGS[role], model)
         print(f"{role}: {folder} ({model.name})")
-        gof = model.parametric_gof_bootstrap(dataset, n_boot=GOF_REPLICATES, store=args.models / folder / "gof_replicates")
+        gof = model.parametric_gof_bootstrap(dataset, n_boot=GOF_REPLICATES, store=saved_replicates(args.models / folder / "gof_replicates", model, dataset))
         axes = [fig.add_subplot(grid[row, column]) for column in range(4)]
         plot_trials(model, dataset, axes[0])
         model.plot_panel_calibration(gof, axes[1])
         model.plot_panel_stream_counts(gof, axes[2])
         model.plot_panel_post_event_gaps(gof, axes[3])
-        axes[0].set_ylabel(f"{role}, rung {rungs[role]}\n\nRate (Hz)", fontsize=11)
+        axes[0].set_ylabel(f"{role}, rung {RUNGS[role]}\n\nRate (Hz)", fontsize=11)
     plot_aic(pd.Series({role: model.aic for role, model in models.items()}), fig.add_subplot(grid[:, 4]))
     args.output.mkdir(parents=True, exist_ok=True)
     plt.rcParams["svg.fonttype"] = "none"
