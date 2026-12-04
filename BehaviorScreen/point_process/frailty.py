@@ -552,8 +552,9 @@ class Frailty(_GainWrapper):
     Needs a trial gain and a Gamma or lognormal fish gain; time_of_day (only on the driven rate) scales g inside G.
 
     engagement: the trial gain is s_fm h_fm, the fish engaged (s = 1 / E) or disengaged (s = c / E) in each trial along
-    a Markov chain across its trials ('c_disengaged', 'p_disengage', 'p_engage' per trial; Engagement): busy and
-    quiet trials come in runs. Needs a trial gain on the driven rate and a Gamma or lognormal fish gain, no ceiling.
+    a Markov chain across its trials ('c_disengaged', 'p_disengage', 'p_engage' per trial, 'p_engaged_start' in its
+    first; Engagement): busy and quiet trials come in runs, and fish can warm up (or tire) from their first trial.
+    Needs a trial gain on the driven rate and a Gamma or lognormal fish gain, no ceiling.
     """
 
     def __init__(
@@ -584,9 +585,9 @@ class Frailty(_GainWrapper):
             self.initial_guesses = self.initial_guesses + [0.5]
             self.bounds = self.bounds + [(1e-6, 50.0)]
         if engagement:
-            self.param_names = self.param_names + ["c_disengaged", "p_disengage", "p_engage"]
-            self.initial_guesses = self.initial_guesses + [0.3, 0.2, 0.5]
-            self.bounds = self.bounds + [(1e-3, 1.0), (1e-3, 0.999), (1e-3, 0.999)]
+            self.param_names = self.param_names + ["c_disengaged", "p_disengage", "p_engage", "p_engaged_start"]
+            self.initial_guesses = self.initial_guesses + [0.3, 0.2, 0.5, 0.7]
+            self.bounds = self.bounds + [(1e-3, 1.0), (1e-3, 0.999), (1e-3, 0.999), (1e-3, 0.999)]
         self._hour_idx = len(self.param_names)
         if time_of_day:
             self.param_names = self.param_names + ["beta_hour"]
@@ -673,9 +674,9 @@ class Frailty(_GainWrapper):
         return float((self.params_ if params is None else params)[self._trial_idx + 1])
 
     def _engagement(self, params: Optional[List[float]] = None) -> "Engagement":
-        """The engagement chain: its three parameters after r_trial."""
+        """The engagement chain: its four parameters after r_trial."""
         p = self.params_ if params is None else params
-        return Engagement(*(float(x) for x in p[self._trial_idx + 1 : self._trial_idx + 4]))
+        return Engagement(*(float(x) for x in p[self._trial_idx + 1 : self._trial_idx + 5]))
 
     def _ceiling_moments(self) -> Dict[str, float]:
         """Mean and squared coefficient of variation of G(g h) under the fitted gains."""
@@ -766,7 +767,7 @@ class Frailty(_GainWrapper):
         if self.engagement:
             log_z = gains_jax.log_nested_engaged_marginal(
                 drive_rates, burst_rates, stream, a["position"], a["max_events"], drive_exposure, a["mask"], self._jax_prior(params),
-                params[self._trial_idx], tuple(params[self._trial_idx + 1 : self._trial_idx + 4]), jnp.asarray(self._gain_nodes), jnp.asarray(self._gain_log_weights),
+                params[self._trial_idx], tuple(params[self._trial_idx + 1 : self._trial_idx + 5]), jnp.asarray(self._gain_nodes), jnp.asarray(self._gain_log_weights),
             )
         elif self.trial_gain:
             log_z = gains_jax.log_nested_drive_marginal(
@@ -1242,13 +1243,14 @@ def _drive_log_z(log_coef: np.ndarray, log_total: np.ndarray, S: np.ndarray, a: 
 @dataclass(frozen=True)
 class Engagement:
     """
-    A fish engaged (s = 1 / E) or disengaged (s = c / E) in each trial, a Markov chain across its trials (from the
-    stationary distribution): p_disengage, p_engage per trial; E normalizes E[s] to 1.
+    A fish engaged (s = 1 / E) or disengaged (s = c / E) in each trial, a Markov chain across its trials: engaged in its
+    first with probability start, then p_disengage, p_engage per trial; E normalizes the stationary E[s] to 1.
     """
 
     c: float
     p_disengage: float
     p_engage: float
+    start: float
 
     @property
     def engaged(self) -> float:
@@ -1262,7 +1264,7 @@ class Engagement:
 
     @property
     def log_initial(self) -> np.ndarray:
-        return np.log([1 - self.engaged, self.engaged])
+        return np.log([1 - self.start, self.start])
 
     @property
     def transition(self) -> np.ndarray:
@@ -1271,14 +1273,15 @@ class Engagement:
 
     def draw_path(self, rng: np.random.Generator, n_trials: int) -> np.ndarray:
         """s per trial along one chain."""
-        state = [rng.random() < self.engaged]
+        state = [rng.random() < self.start]
         for _ in range(n_trials - 1):
             state.append(rng.random() < self.transition[int(state[-1]), 1])
         return np.exp(self.log_levels[np.array(state, dtype=int)])
 
     @property
     def second_moment(self) -> float:
-        return float(np.exp(2 * self.log_levels) @ np.exp(self.log_initial))
+        """Stationary E[s^2]."""
+        return float(np.exp(2 * self.log_levels) @ [1 - self.engaged, self.engaged])
 
 
 def _engaged_forward(log_z: np.ndarray, mask: np.ndarray, engagement: Engagement) -> Tuple[np.ndarray, np.ndarray]:
@@ -1363,7 +1366,7 @@ def gain_formula(base: PointProcess, trial_gain: bool, ceiling: bool = False, en
     """The base's formula (LaTeX, no $) with the gains where they act: its driven rate only, or all of it (through a ceiling)."""
     gain = (r"g_f s_{fm} h_{fm}" if engagement else r"g_f h_{fm}") if trial_gain else "g_f"
     definition = r",\ G(x) = \frac{x(1+\kappa)}{1+\kappa x}" if ceiling else ""
-    definition += r",\ s_{fm} \propto \{c, 1\}\ \text{(Markov across trials)}" if engagement else ""
+    definition += r",\ s_{fm} \propto \{c, 1\}\ \text{(Markov across trials, fitted start)}" if engagement else ""
     gain = f"G({gain})" if ceiling else gain
     if base.gain_scales_drive_only:
         return base.latex_with_gain(gain).strip("$") + definition

@@ -385,7 +385,7 @@ function simulate(args) {
   for (let f = 0; f < state.fish; f++) {
     const gf = g ? drawGain(g, u) : 1, side = gain && gain.side ? v.s_side * normal(u) : 0;
     const engagedShare = gain && gain.engagement ? v.p_engage / (v.p_engage + v.p_disengage) : 1;
-    let engaged = u() < engagedShare;  // engagement: a Markov chain across the fish's trials, E[s] = 1
+    let engaged = u() < (gain && gain.engagement ? v.p_engaged_start : 1);  // engagement: a Markov chain across the fish's trials, stationary E[s] = 1
     for (let m = 0; m < M; m++) {
       if (m > 0 && gain && gain.engagement) engaged = u() < (engaged ? 1 - v.p_disengage : v.p_engage);
       const s = gain && gain.engagement ? (engaged ? 1 : v.c_disengaged) / (v.c_disengaged * (1 - engagedShare) + engagedShare) : 1;

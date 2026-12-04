@@ -73,6 +73,7 @@ PARAMETERS = {
     "c_disengaged": ("", "rate of a disengaged trial, as a share of an engaged one's"),
     "p_disengage": ("per trial", "chance that an engaged fish is disengaged in its next trial"),
     "p_engage": ("per trial", "chance that a disengaged fish is engaged in its next trial"),
+    "p_engaged_start": ("", "chance that a fish is engaged in its first trial"),
     "kappa": ("", "ceiling on the gains: rate × G(g h) = g h (1 + κ) / (1 + κ g h), at most (1 + κ) / κ"),
     "s_side": ("log-odds", "SD across fish of the side preference u_f"),
     "beta_hour": ("1/h", "fish gain mean e^{β (t_f − 13.5 h)}, t_f: the time the fish's recording started; not simulated here (every fish at 13:30)"),

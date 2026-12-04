@@ -364,20 +364,20 @@ def log_nested_drive_ceiling(
     return jax.scipy.special.logsumexp(terms, axis=1) + jnp.log(sd) + 0.5 * jnp.log(2 * jnp.pi)
 
 
-def engagement_terms(c: jnp.ndarray, p_disengage: jnp.ndarray, p_engage: jnp.ndarray) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+def engagement_terms(c: jnp.ndarray, p_disengage: jnp.ndarray, p_engage: jnp.ndarray, start: jnp.ndarray) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """frailty.Engagement's log levels, log initial distribution and log transition matrix."""
     engaged = p_engage / (p_engage + p_disengage)
     log_levels = jnp.log(jnp.stack([c, jnp.ones_like(c)])) - jnp.log(c * (1 - engaged) + engaged)
     log_t = jnp.log(jnp.stack([jnp.stack([1 - p_engage, p_engage]), jnp.stack([p_disengage, 1 - p_disengage])]))
-    return log_levels, jnp.log(jnp.stack([1 - engaged, engaged])), log_t
+    return log_levels, jnp.log(jnp.stack([1 - start, start])), log_t
 
 
 def log_nested_engaged_marginal(
     drive_rates: jnp.ndarray, burst_rates: jnp.ndarray, stream: jnp.ndarray, position: jnp.ndarray, max_events: int, S: jnp.ndarray,
-    mask: jnp.ndarray, prior: GainPrior, a: jnp.ndarray, engagement: Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray],
+    mask: jnp.ndarray, prior: GainPrior, a: jnp.ndarray, engagement: Tuple[jnp.ndarray, ...],
     nodes: jnp.ndarray, log_weights: jnp.ndarray, recentrings: int = 2,
 ) -> jnp.ndarray:
-    """frailty.log_nested_engaged_marginal (engagement: c, p_disengage, p_engage), started from g's mode without engagement."""
+    """frailty.log_nested_engaged_marginal (engagement: c, p_disengage, p_engage, start), started from g's mode without engagement."""
     n_fish, n_trials = S.shape
     total = jnp.maximum(drive_rates + burst_rates, 1e-300)
     pmf = poisson_binomial(drive_rates / total, stream, position, S.size, max_events)
