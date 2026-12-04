@@ -275,8 +275,8 @@ def draw(
 ) -> None:
     """
     The tail angle over the two eye angles, with megabouts' bouts (shaded, named, their classification probability as a
-    bar below, as in the overlay), the classified saccades (lines) and the stimulus onset (dashed, named on top); a bar
-    just above or below the tail panel while the stimulus is on: on the side of the stimulus, where the tail angle of a
+    bar below, as in the overlay), the classified saccades (lines) and the stimulus onset (dashed, named on top); a grey
+    patch above the bout names or below the probability bars while the stimulus is on: on the side of the stimulus, where the tail angle of a
     bout towards it (an ipsilateral one) goes (tail_left: the sign of the tail angle of leftward bouts); above for a
     stimulus without a side.
     """
@@ -304,8 +304,8 @@ def draw(
     up = side == Laterality.NONDIRECTIONAL or (tail_left > 0) == (side == Laterality.IPSILATERAL)
     for y, side in ((1.0, "L" if tail_left > 0 else "R"), (0.0, "R" if tail_left > 0 else "L")):
         ax_tail.text(1.01, y, side, fontsize=5.5, ha="left", va="center", transform=ax_tail.transAxes)
-    ax_tail.axvspan(epoch_s - start, min(epoch_stop_s, stop) - start, *((1.01, 1.04) if up else (-0.07, -0.04)), color="0.2", lw=0, clip_on=False)
-    ax_tail.text(epoch_s - start, 1.2, epoch, fontsize=5.5, ha="center", va="bottom", transform=ax_tail.get_xaxis_transform())
+    ax_tail.axvspan(epoch_s - start, min(epoch_stop_s, stop) - start, *((1.17, 1.24) if up else (-0.26, -0.19)), color="0.6", lw=0, clip_on=False)
+    ax_tail.text(epoch_s - start, 1.27, epoch, fontsize=5.5, ha="center", va="bottom", transform=ax_tail.get_xaxis_transform())
     ax_eyes.set_xlim(0, stop - start)
     for ax in (ax_tail, ax_eyes):
         ax.spines[["top", "right"]].set_visible(False)
