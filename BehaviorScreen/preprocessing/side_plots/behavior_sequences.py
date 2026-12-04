@@ -3,7 +3,7 @@ One-off figure helper: prey capture sequences (convergent saccade, J-turns, dive
 pinwheel trials full of contralateral saccades (the optokinetic fast phases) or grating and phototaxis trials full of
 ipsilateral turns (high-angle and routine), over their first WINDOW_S.
 
-    python behavior_sequences.py <prey|looming|pinwheel|grating|phototaxis|all> <screen root> <bouts.csv> <saccades.csv>   # tables relative to the root (or absolute)
+    python behavior_sequences.py <prey|looming|pinwheel|grating|phototaxis|all> <screen root> <bouts.csv> <saccades.csv> <output folder>   # tables relative to the root (or absolute)
 
 finds the sequences in the tables and, for each stimulus side, measures the traces (noise and artifacts) of those in
 the recordings holding the best ones (MAX_RECORDINGS, or more for MIN_MEASURED), writes them to
@@ -405,12 +405,12 @@ def plot_grid(candidates: pd.DataFrame, windows: dict) -> plt.Figure:
     return fig
 
 
-def run(stimulus: str, root: Path, bouts_csv: Path, saccades_csv: Path) -> None:
-    """Each stimulus side (the epoch name's last word) on its own: <stimulus>_<side>_sequences.csv, .svg and .png."""
+def run(stimulus: str, root: Path, bouts_csv: Path, saccades_csv: Path, output: Path) -> None:
+    """Each stimulus side (the epoch name's last word) on its own: <stimulus>_<side>_sequences.csv, .svg and .png in output."""
     find, last = STIMULI[stimulus]
     candidates, saccades = find(bouts_csv, saccades_csv), pd.read_csv(saccades_csv, low_memory=False)
     for side, found in candidates.groupby(candidates.epoch.str.split().str[-1]):
-        name = f"{stimulus}_{side}"
+        name = output / f"{stimulus}_{side}"
         measured, windows = measure(root, found, saccades)
         ranked = rank(measured, last)
         measured.to_csv(f"{name}_sequences.csv", index=False)
@@ -424,7 +424,8 @@ def run(stimulus: str, root: Path, bouts_csv: Path, saccades_csv: Path) -> None:
 
 
 if __name__ == "__main__":
-    stimulus, root = sys.argv[1], Path(sys.argv[2])
-    bouts_csv, saccades_csv = (root / name for name in sys.argv[3:])
+    stimulus, root, output = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[5])
+    bouts_csv, saccades_csv = (root / name for name in sys.argv[3:5])
+    output.mkdir(parents=True, exist_ok=True)
     for name in STIMULI if stimulus == "all" else [stimulus]:
-        run(name, root, bouts_csv, saccades_csv)
+        run(name, root, bouts_csv, saccades_csv, output)
