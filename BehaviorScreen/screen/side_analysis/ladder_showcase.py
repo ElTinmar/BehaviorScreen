@@ -29,7 +29,7 @@ from BehaviorScreen.point_process.diagnostics import INK, SERIES
 from BehaviorScreen.point_process import gof
 from BehaviorScreen.point_process.gof import CHECKS
 from BehaviorScreen.point_process.point_process import PointProcess
-from BehaviorScreen.screen.control_models.model_config import get_model_config
+from BehaviorScreen.screen.control_models.model_config import PREY_STIM_FREQ, get_model_config
 from BehaviorScreen.screen.control_models.run_analysis import add_data_arguments, make_loaders
 from BehaviorScreen.screen.control_models.tasks import load_fit_records, reuse_saved_fit, rung_folder
 
@@ -38,9 +38,13 @@ RUNGS = {"Homogeneous Poisson": 0, "Best Poisson": 5, "Poisson, fish and trial g
 # one row each; 5: Peak_Baseline_Ripple, 13: it with fish and trial gains, 15: those gains on a renewal
 N_SHOWN = 2  # first and last repetition (a right and a left trial each)
 REPETITION_COLORS = plt.get_cmap("YlOrBr")  # light to dark: first to last repetition (blue is the other panels' data)
+TIME_SHOWN_S = 10.0  # the rate panels' time axis: the start of the trial
 REBIN = 2  # dataset bins per bin of the trial rates (0.05 s -> 0.1 s)
 GOF_REPLICATES = 100  # as the fit run's dashboards
-COLUMNS = ["Rate (right and left averaged)", "Time rescaling (KS plot)", "Events per trial", "Inter-event intervals"]
+PREY_ARC_DEG = 70  # the prey's sweep (PREY_STIM_FREQ: its speed over twice this)
+STIMULUS_HEIGHT = 0.6  # the stimulus row's height, in rung rows
+RATE_WIDTH = 2.6  # the rate panels' width, in heights (the other panels are square)
+COLUMNS = ["", "Time rescaling (KS plot)", "Events per trial", "Inter-event intervals"]
 
 
 def fitted(model: PointProcess, model_dir: Path, dataset: PointProcessDataset) -> Tuple[PointProcess, bool]:
@@ -126,15 +130,37 @@ def plot_repetitions(model: PointProcess, dataset: PointProcessDataset, ax: plt.
     weights = dataset.n_fish_per_trial.reshape(-1, 2)
     expected = np.einsum("rs,rsb->rb", weights, surface.reshape(len(weights), 2, -1)) / weights.sum(axis=1, keepdims=True)
     t = (np.arange(observed.shape[1]) + 0.5) * REBIN * dataset.binning_dt
+    within = t <= TIME_SHOWN_S
+    t, observed, expected = t[within], observed[:, within], expected[:, within]
     shown = np.linspace(0, len(observed) - 1, N_SHOWN).round().astype(int)
     for color, repetition in zip(REPETITION_COLORS(np.linspace(0.45, 0.95, N_SHOWN)), shown):
         ax.plot(t, observed[repetition], color=color, lw=1.2, label=f"Repetition {repetition + 1}")
         ax.plot(t, expected[repetition], color=color, lw=1.5, ls="--")
-    ax.set_ylim(bottom=0)
+    ax.set(xlim=(0, TIME_SHOWN_S), ylim=(0, None))
     ax.set_xlabel("Time in trial (s)")
     ax.plot([], [], color=INK, lw=1.2, label="Data, mean over fish")
     ax.plot([], [], color=INK, lw=1.5, ls="--", label="Model")
     ax.legend(loc="upper right", fontsize=8, frameon=False)
+
+
+def style(ax: plt.Axes) -> None:
+    """One style for every panel: no grid, no top and right spines."""
+    ax.grid(False)
+    ax.spines[["top", "right"]].set_visible(False)
+
+
+def plot_stimulus(position: plt.Axes, phase: plt.Axes) -> None:
+    """The prey's position along its arc and its phase over the rate panels' time (ZebVR's cosine sweep, from trial start)."""
+    t = np.linspace(0, TIME_SHOWN_S, 2000)
+    cycle = PREY_STIM_FREQ * t
+    position.plot(t, PREY_ARC_DEG * (1 - np.cos(2 * np.pi * cycle)) / 2, color=INK, lw=1.2)
+    phase.plot(t, 2 * np.pi * (cycle % 1), color=INK, lw=1.2)
+    position.set(ylabel="Prey along\nits arc (°)", yticks=[0, PREY_ARC_DEG])
+    phase.set(ylabel="Phase (rad)", yticks=[0, np.pi, 2 * np.pi], yticklabels=["0", "π", "2π"])
+    position.set_title("Prey stimulus, and the rate (right and left averaged)", fontsize=11)
+    for ax in (position, phase):
+        style(ax)
+        ax.tick_params(labelbottom=False)
 
 
 def plot_aic(aic: pd.Series, ax: plt.Axes) -> None:
@@ -148,7 +174,8 @@ def plot_aic(aic: pd.Series, ax: plt.Axes) -> None:
     ax.set(xlim=(min(0, gain.min()), 1.25 * gain.max()), ylim=(-0.5, len(gain) - 0.5))  # a bar level with each row
     ax.set_title("AIC gain", fontsize=11)
     ax.set_xlabel("AIC below the homogeneous rung")
-    ax.spines[["top", "right", "left"]].set_visible(False)
+    style(ax)
+    ax.spines["left"].set_visible(False)
 
 
 def main() -> None:
@@ -162,15 +189,20 @@ def main() -> None:
     models = {role: fitted(config["models"][rung], args.models, dataset) for role, rung in RUNGS.items()}
     scratch = Path(tempfile.mkdtemp())
 
-    fig = plt.figure(figsize=(22, 4.2 * len(models)), layout="constrained")
-    grid = fig.add_gridspec(len(models), 5, width_ratios=[1.3, 1, 1, 1, 0.8])
+    fig = plt.figure(figsize=(24, 3.6 * (len(models) + STIMULUS_HEIGHT)), layout="constrained")
+    grid = fig.add_gridspec(len(models) + 2, 5, width_ratios=[RATE_WIDTH, 1, 1, 1, 1], height_ratios=[STIMULUS_HEIGHT / 2] * 2 + [1] * len(models))
+    stimulus = [fig.add_subplot(grid[0, 0])]
+    stimulus.append(fig.add_subplot(grid[1, 0], sharex=stimulus[0]))
+    plot_stimulus(*stimulus)
+    rate_axes = []
     for row, (role, (model, _)) in enumerate(models.items()):
         folder = rung_folder(RUNGS[role], model)
         print(f"{role}: {folder} ({model.name})")
         store, n_boot, _ = replicate_copy(args.models / folder / "gof_replicates", model, dataset, scratch)
         gof = model.parametric_gof_bootstrap(dataset, n_boot=n_boot, store=store)
-        axes = [fig.add_subplot(grid[row, column]) for column in range(4)]
+        axes = [fig.add_subplot(grid[row + 2, 0], sharex=stimulus[0])] + [fig.add_subplot(grid[row + 2, column]) for column in range(1, 4)]
         plot_repetitions(model, dataset, axes[0])
+        rate_axes.append(axes[0])
         model.plot_panel_calibration(gof, axes[1])
         for band in [c for c in axes[1].collections if c.get_label().startswith("Pointwise")]:  # the simultaneous envelope only: the KS test's
             band.remove()
@@ -182,14 +214,22 @@ def main() -> None:
         axes[2].set_xticks(axes[2].get_xticks(), [t.get_text() if t.get_text().endswith("+") or int(t.get_text()) % 5 == 0 else ""
                                                   for t in axes[2].get_xticklabels()])
         axes[3].set(xlabel="Inter-event interval (s)", ylabel="Fraction of intervals per decade")
-        for column, ax in enumerate(axes):  # column titles, legends and x labels once
-            ax.set_title(COLUMNS[column] if row == 0 else "", fontsize=11)
+        for column, ax in enumerate(axes):  # one style; column titles, legends and x labels once
+            style(ax)
+            ax.set_box_aspect(1 / RATE_WIDTH if column == 0 else 1)  # every panel as high as the square ones
+            ax.set_title(COLUMNS[column] if row == 0 and column else "", fontsize=11)
             if row and ax.get_legend():
                 ax.get_legend().remove()
             if row < len(models) - 1:
                 ax.set_xlabel("")
     shutil.rmtree(scratch)
-    plot_aic(pd.Series({role: model.aic for role, (model, _) in models.items()}), fig.add_subplot(grid[:, 4]))
+    plot_aic(pd.Series({role: model.aic for role, (model, _) in models.items()}), fig.add_subplot(grid[2:, 4]))
+    fig.align_ylabels(fig.axes)
+    fig.canvas.draw()  # laid out: the rate panels' width (fixed by their aspect) given to the stimulus rows, the layout frozen
+    fig.set_layout_engine("none")
+    rate = rate_axes[0].get_position()
+    for ax in stimulus:
+        ax.set_position([rate.x0, ax.get_position().y0, rate.width, ax.get_position().height])
     args.output.mkdir(parents=True, exist_ok=True)
     plt.rcParams["svg.fonttype"] = "none"
     for suffix in ("svg", "png"):
