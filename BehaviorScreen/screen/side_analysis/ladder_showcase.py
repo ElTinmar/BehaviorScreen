@@ -37,9 +37,10 @@ EXPERIMENT = "prey_capture_ipsi"
 RUNGS = {"Homogeneous Poisson": 0, "Best Poisson": 5, "Poisson, fish and trial gains": 13, "Renewal": 15}
 # one row each; 5: Peak_Baseline_Ripple, 13: it with fish and trial gains, 15: those gains on a renewal
 N_SHOWN = 3  # first, middle and last repetition (a right and a left trial)
-REBIN = 10  # dataset bins per bin of the trial rates (0.05 s -> 0.5 s)
+REPETITION_COLORS = plt.get_cmap("YlOrBr")  # light to dark: first to last repetition (blue is the other panels' data)
+REBIN = 5  # dataset bins per bin of the trial rates (0.05 s -> 0.25 s)
 GOF_REPLICATES = 100  # as the fit run's dashboards
-COLUMNS = ["Rate (right and left averaged)", "Time rescaling", "Events per trial", "Gap after an event"]
+COLUMNS = ["Rate (right and left averaged)", "Time rescaling (KS plot)", "Events per trial", "Inter-event intervals"]
 
 
 def fitted(model: PointProcess, model_dir: Path, dataset: PointProcessDataset) -> Tuple[PointProcess, bool]:
@@ -117,8 +118,8 @@ def fish_repetition_rates(dataset: PointProcessDataset) -> np.ndarray:
 
 def plot_repetitions(model: PointProcess, dataset: PointProcessDataset, ax: plt.Axes) -> None:
     """
-    The rate over time in the first, middle and last repetition (right and left trial averaged): the data's mean over
-    fish with its standard error (band), and the model's (dashed; simulated with history).
+    The rate over time in the first, middle and last repetition (right and left trial averaged), light to dark: the
+    data's mean over fish ± its standard error (band) and the model's (line; simulated with history).
     """
     observed = fish_repetition_rates(model.described(dataset))
     n = np.sum(np.isfinite(observed), axis=0)
@@ -127,15 +128,14 @@ def plot_repetitions(model: PointProcess, dataset: PointProcessDataset, ax: plt.
     weights = dataset.n_fish_per_trial.reshape(-1, 2)
     expected = np.einsum("rs,rsb->rb", weights, surface.reshape(len(weights), 2, -1)) / weights.sum(axis=1, keepdims=True)
     t = (np.arange(mean.shape[1]) + 0.5) * REBIN * dataset.binning_dt
-    for color, repetition in zip(SERIES, np.linspace(0, len(mean) - 1, N_SHOWN).round().astype(int)):
-        ax.fill_between(t, mean[repetition] - sem[repetition], mean[repetition] + sem[repetition], color=color, alpha=0.25, lw=0)
-        ax.plot(t, mean[repetition], color=color, lw=1.5, label=f"Repetition {repetition + 1}")
-        ax.plot(t, expected[repetition], color=color, lw=1.2, ls="--")
+    shown = np.linspace(0, len(mean) - 1, N_SHOWN).round().astype(int)
+    for color, repetition in zip(REPETITION_COLORS(np.linspace(0.4, 0.95, N_SHOWN)), shown):
+        ax.fill_between(t, mean[repetition] - sem[repetition], mean[repetition] + sem[repetition], color=color, alpha=0.35, lw=0)
+        ax.plot(t, expected[repetition], color=color, lw=1.5, label=f"Repetition {repetition + 1}")
     ax.set_ylim(bottom=0)
     ax.set_xlabel("Time in trial (s)")
-    ax.set_ylabel("Rate (Hz)")
-    ax.fill_between([], [], color=INK, alpha=0.25, lw=0, label="Data, mean ± s.e.m. over fish")
-    ax.plot([], [], color=INK, lw=1.2, ls="--", label="Model")
+    ax.fill_between([], [], color=INK, alpha=0.35, lw=0, label="Data, mean ± s.e.m. over fish")
+    ax.plot([], [], color=INK, lw=1.5, label="Model")
     ax.legend(loc="upper right", fontsize=8, frameon=False)
 
 
@@ -174,9 +174,16 @@ def main() -> None:
         axes = [fig.add_subplot(grid[row, column]) for column in range(4)]
         plot_repetitions(model, dataset, axes[0])
         model.plot_panel_calibration(gof, axes[1])
+        for band in [c for c in axes[1].collections if c.get_label().startswith("Pointwise")]:  # the simultaneous envelope only: the KS test's
+            band.remove()
+        axes[1].legend(loc="upper left", fontsize=8, frameon=False)
         model.plot_panel_stream_counts(gof, axes[2])
         model.plot_panel_post_event_gaps(gof, axes[3])
-        axes[0].set_ylabel(f"{role}\n\nRate (Hz)", fontsize=11)
+        axes[0].set_ylabel(f"{role}\n\nIpsilateral J-turn rate (Hz)", fontsize=11)
+        axes[1].set(xlabel="Model CDF (uniform)", ylabel="Empirical CDF")
+        axes[2].set_xticks(axes[2].get_xticks(), [t.get_text() if t.get_text().endswith("+") or int(t.get_text()) % 5 == 0 else ""
+                                                  for t in axes[2].get_xticklabels()])
+        axes[3].set(xlabel="Inter-event interval (s)", ylabel="Fraction of intervals per decade")
         for column, ax in enumerate(axes):  # column titles, legends and x labels once
             ax.set_title(COLUMNS[column] if row == 0 else "", fontsize=11)
             if row and ax.get_legend():
