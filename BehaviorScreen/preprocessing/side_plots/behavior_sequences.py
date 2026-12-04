@@ -41,11 +41,12 @@ ESCAPES = {bouts_category_name.index(name) for name in ("short_latency_C_start",
 TURNS = {bouts_category_name.index(name) for name in ("high_angle_turn", "routine_turn")}
 PREY_EPOCH, LOOMING_EPOCH = r"prey capture (left|right)$", r"looming (left|right)$"
 PINWHEEL_EPOCH, GRATING_EPOCH = r"pinwheel (clockwise|counter-clockwise)$", r"grating (left|right)$"
-WINDOW_S = 10.0  # pinwheel and grating: the first seconds of the trial searched and shown
+WINDOW_S = 10.0  # looming, pinwheel and grating: the first seconds of the trial shown (pinwheel and grating: also searched)
 MIN_EVENTS = 3  # pinwheel: contralateral saccades, grating: ipsilateral turns, in the window
 LINES = ["WT"]  # searched lines; None for all
 MAX_SEQUENCE_S = 8.0
-MARGIN_S = (0.5, 1.0)  # shown before the stimulus onset and after the divergent saccade (prey) or the escape (looming)
+MARGIN_S = (0.5, 1.0)  # shown before the stimulus onset and after the sequence (prey: the divergent saccade)
+MAX_DIVERGENT_GAP_S = 0.5  # looming: a divergent saccade at most this long before or after the escape
 MAX_ONSET_LAG_S = 3.0  # the convergent saccade at most this long after the prey stimulus onset
 N_SHOWN, N_COLUMNS = 20, 4
 MIN_PROBA = 0.5  # mean bout classification confidence
@@ -125,22 +126,27 @@ def find_prey(bouts_csv: Path, saccades_csv: Path) -> pd.DataFrame:
 
 def find_looming(bouts_csv: Path, saccades_csv: Path) -> pd.DataFrame:
     """
-    The first escape (C-start classified with MIN_PROBA) of each looming epoch (stimulus onset: epoch_s), with the
-    bouts from the onset to it; the most confident first.
+    The first escape (C-start classified with MIN_PROBA) of each looming epoch (stimulus onset: epoch_s) with a divergent
+    saccade within MAX_DIVERGENT_GAP_S of it, with the bouts from the onset to it; the most confident first.
     """
-    bouts = pd.read_csv(bouts_csv, low_memory=False)
+    bouts, saccades = pd.read_csv(bouts_csv, low_memory=False), pd.read_csv(saccades_csv, low_memory=False)
     bouts = bouts[bouts.epoch_name.astype(str).str.match(LOOMING_EPOCH) & (LINES is None or bouts.line.isin(LINES))]
     bouts = bouts.assign(epoch_s=(bouts.time_start - bouts.trial_time).round(3)).sort_values("time_start")  # one key per epoch
+    saccades = saccades.rename(columns={"fish": "file"}) if "file" not in saccades else saccades
+    divergent_of = {fish: d.onset_time_s.to_numpy(float) for fish, d in saccades[saccades.cluster.isin(DIVERGENT)].groupby("file")}
     escapes = bouts[bouts.category.isin(ESCAPES) & (bouts.proba >= MIN_PROBA)].groupby(["file", "epoch_s"]).head(1)
     swims_of = dict(list(bouts.groupby(["file", "epoch_s"])))
     rows = []
     for e in tqdm(escapes.itertuples(), total=len(escapes), desc="Collecting escapes"):
+        gaps = divergent_of.get(e.file, np.empty(0)) - e.time_start
+        if not len(gaps) or np.abs(gaps).min() > MAX_DIVERGENT_GAP_S:
+            continue
         before = swims_of[(e.file, e.epoch_s)]
         before = before[before.time_start <= e.time_start]
         rows.append({
             "line": e.line, "condition": e.condition, "file": e.file, "epoch": e.epoch_name, "epoch_s": e.epoch_s,
-            "start_s": e.time_start, "stop_s": e.time_start, "latency_s": e.trial_time, "proba": e.proba,
-            "sequence": " ".join(bouts_category_name_short[c] for c in before.category),
+            "start_s": e.time_start, "stop_s": e.epoch_s + WINDOW_S, "latency_s": e.trial_time, "proba": e.proba,
+            "divergent_gap_s": gaps[np.abs(gaps).argmin()], "sequence": " ".join(bouts_category_name_short[c] for c in before.category),
         })
     return pd.DataFrame(rows).sort_values("proba", ascending=False, ignore_index=True)
 
@@ -304,6 +310,8 @@ def draw(
     for ax in (ax_tail, ax_eyes):
         ax.spines[["top", "right"]].set_visible(False)
         ax.tick_params(labelsize=5, length=2)
+    ax_tail.spines["bottom"].set_visible(False)
+    ax_tail.xaxis.set_visible(False)
 
 
 def tail_left(tracks: Tracks) -> float:
