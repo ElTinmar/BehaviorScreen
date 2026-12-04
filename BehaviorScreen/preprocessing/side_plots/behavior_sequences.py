@@ -5,9 +5,9 @@ ipsilateral turns (high-angle and routine), over their first WINDOW_S.
 
     python behavior_sequences.py <prey|looming|pinwheel|grating|phototaxis|all> <screen root> <bouts.csv> <saccades.csv>   # tables relative to the root (or absolute)
 
-finds the sequences in the tables, measures the traces (noise and artifacts) of those in the MAX_RECORDINGS recordings
-holding the best ones, writes them to <stimulus>_sequences.csv and draws the cleanest N_SHOWN in one grid,
-<stimulus>_sequences.svg / .png.
+finds the sequences in the tables and, for each stimulus side, measures the traces (noise and artifacts) of those in
+the recordings holding the best ones (MAX_RECORDINGS, or more for MIN_MEASURED), writes them to
+<stimulus>_<side>_sequences.csv and draws the cleanest N_SHOWN in one grid, <stimulus>_<side>_sequences.svg / .png.
 
 Megabouts results are read from the .npz, or from the old .pkl (in memory, nothing written) where not yet converted.
 
@@ -52,12 +52,13 @@ MAX_DIVERGENT_GAP_S = 0.5  # looming: a divergent saccade at most this long befo
 MAX_ONSET_LAG_S = 3.0  # the convergent saccade at most this long after the prey stimulus onset
 N_SHOWN, N_COLUMNS = 20, 4
 MIN_PROBA = 0.5  # mean bout classification confidence
-MAX_RECORDINGS = 5  # loaded to measure traces, about a minute each
+MAX_RECORDINGS = 5  # at least this many loaded to measure traces, about a minute each
+MIN_MEASURED = 2 * N_SHOWN  # more recordings loaded until this many candidates are measured
 MIN_EYES_TRACKED = 0.95  # share of the window's samples with both eyes above the saccade detection's likelihood
 TAIL_JUMP_DEG, EYE_JUMP_DEG = 10.0, 7.5  # a frame-to-frame step this large outside a bout / saccade is an artifact
 ROW_PT = 7  # height of a row of bout names (and width of a saccade name), in points
 ARROW_PT = 34  # the left-right arrow, left of the y axes (and their labels), in points
-BAR_GAP_PT = 5  # between the stimulus bar and the bout names above it, or the eye plot above it
+BAR_GAP_PT = 8  # between the stimulus bar and the bout names above it, or the eye plot above it
 SACCADE_S = 0.1  # around a saccade onset, eye steps are movement, not noise
 EYE_COLORS = {"left": "#3c96f0", "right": "#f07846"}
 SHORT_WORDS = {"Biphasic": "Bi.", "convergent": "Conv.", "Convergent": "Conv.", "Divergent": "Div.", "Conjugate": "Conj.", "Miniature": "Mini",
@@ -245,9 +246,12 @@ def window(tracks: Tracks, start: float, stop: float) -> Tracks:
 
 
 def measure(root: Path, candidates: pd.DataFrame, saccades: pd.DataFrame) -> tuple:
-    """trace_quality of the candidates and their windowed tracks, in the MAX_RECORDINGS recordings of the best ones."""
+    """trace_quality of the candidates and their windowed tracks, in the recordings of the best ones: at least
+    MAX_RECORDINGS, more until MIN_MEASURED candidates are measured."""
     rows, windows = [], {}
-    groups = list(candidates.groupby(["line", "condition", "file"], sort=False))[:MAX_RECORDINGS]
+    groups = list(candidates.groupby(["line", "condition", "file"], sort=False))
+    enough = np.searchsorted(np.cumsum([len(sequences) for _, sequences in groups]), MIN_MEASURED) + 1
+    groups = groups[:max(MAX_RECORDINGS, enough)]
     for (line, condition, fish), sequences in tqdm(groups, desc="Measuring recordings"):
         tracks, epoch_stops = recording_tracks(root, line, condition, fish, saccades)
         left = tail_left(tracks)
@@ -332,9 +336,9 @@ def draw(
     on_eyes_x, labels = ax_eyes.get_xaxis_transform(), []
     for s in tracks.saccades[(tracks.saccades.onset_s >= start) & (tracks.saccades.onset_s <= stop)].itertuples():
         x, color = s.onset_s - epoch_s, SACCADE_CLASS_COLORS.get(int(s.cluster), "grey")
-        ax_eyes.axvline(x, 1 + points(ax_eyes, 1), 1 + points(ax_eyes, 5), color=color, lw=1.2, clip_on=False)
+        ax_eyes.axvline(x, 1 + points(ax_eyes, 3), 1 + points(ax_eyes, 7), color=color, lw=1.2, clip_on=False)
         label = ax_eyes.text(x, 1, short_saccade(s.cluster), color=color, fontsize=5, transform=on_eyes_x, va="bottom")
-        place(label, [(x, 1 + points(ax_eyes, 6 + ROW_PT * row), "center") for row in range(2)], labels)
+        place(label, [(x, 1 + points(ax_eyes, 8 + ROW_PT * row), "center") for row in range(2)], labels)
     ax_tail.set_ylim(-TAIL_LIM_DEG, TAIL_LIM_DEG)
     ax_eyes.set_ylim(-EYE_LIM_DEG, EYE_LIM_DEG)
     ends, deg_per_pt = [], 2 * EYE_LIM_DEG / (ax_eyes.get_window_extent().height * 72 / ax_eyes.figure.dpi)
@@ -360,7 +364,7 @@ def draw(
         ax.tick_params(labelsize=5, length=2)
     ax_tail.spines["bottom"].set_visible(False)
     ax_tail.xaxis.set_visible(False)
-    ax_eyes.spines["bottom"].set_position(("outward", 18))
+    ax_eyes.spines["bottom"].set_position(("outward", 21))
 
 
 def tail_left(tracks: Tracks) -> float:
@@ -390,8 +394,8 @@ def plot_grid(candidates: pd.DataFrame, windows: dict) -> plt.Figure:
     fig = plt.figure(figsize=(4.2 * N_COLUMNS, 3.0 * n_rows))
     cells = np.atleast_1d(fig.subfigures(n_rows, N_COLUMNS, wspace=0.06, hspace=0.12)).ravel()
     for rank, (c, cell) in enumerate(zip(candidates.itertuples(), cells), start=1):
-        ax_tail, ax_eyes = cell.subplots(2, 1, sharex=True, gridspec_kw={"height_ratios": [1, 1.2], "hspace": 0.85})
-        cell.subplots_adjust(top=0.70, bottom=0.22, left=0.16)
+        ax_tail, ax_eyes = cell.subplots(2, 1, sharex=True, gridspec_kw={"height_ratios": [1, 1.2], "hspace": 0.95})
+        cell.subplots_adjust(top=0.70, bottom=0.25, left=0.16)
         draw(ax_tail, ax_eyes, windows[c.Index], *bounds(c), c.epoch, c.epoch_s, c.epoch_stop_s, c.tail_left)
         cell.suptitle(f"{rank}. {c.line} · {c.condition} · {c.start_s:.1f} s\n{c.file}", fontsize=6, y=0.99)
         ax_tail.set_ylabel("tail (°)", fontsize=6)
@@ -402,18 +406,21 @@ def plot_grid(candidates: pd.DataFrame, windows: dict) -> plt.Figure:
 
 
 def run(stimulus: str, root: Path, bouts_csv: Path, saccades_csv: Path) -> None:
+    """Each stimulus side (the epoch name's last word) on its own: <stimulus>_<side>_sequences.csv, .svg and .png."""
     find, last = STIMULI[stimulus]
-    candidates = find(bouts_csv, saccades_csv)
-    measured, windows = measure(root, candidates, pd.read_csv(saccades_csv, low_memory=False))
-    ranked = rank(measured, last)
-    measured.to_csv(f"{stimulus}_sequences.csv", index=False)
-    print(f"{(ranked.artifacts == 0).sum()} of the {len(measured)} measured sequences ({len(candidates)} found) have no artifact")
-    print(ranked.head(N_SHOWN).to_string(index=False))
-    fig = plot_grid(ranked.head(N_SHOWN), windows)
-    for suffix in ("svg", "png"):
-        fig.savefig(f"{stimulus}_sequences.{suffix}", dpi=300, bbox_inches="tight")
-    plt.close(fig)
-    print(f"Saved {stimulus}_sequences.csv, .svg and .png")
+    candidates, saccades = find(bouts_csv, saccades_csv), pd.read_csv(saccades_csv, low_memory=False)
+    for side, found in candidates.groupby(candidates.epoch.str.split().str[-1]):
+        name = f"{stimulus}_{side}"
+        measured, windows = measure(root, found, saccades)
+        ranked = rank(measured, last)
+        measured.to_csv(f"{name}_sequences.csv", index=False)
+        print(f"{name}: {(ranked.artifacts == 0).sum()} of the {len(measured)} measured sequences ({len(found)} found) have no artifact")
+        print(ranked.head(N_SHOWN).to_string(index=False))
+        fig = plot_grid(ranked.head(N_SHOWN), windows)
+        for suffix in ("svg", "png"):
+            fig.savefig(f"{name}_sequences.{suffix}", dpi=300, bbox_inches="tight")
+        plt.close(fig)
+        print(f"Saved {name}_sequences.csv, .svg and .png")
 
 
 if __name__ == "__main__":
