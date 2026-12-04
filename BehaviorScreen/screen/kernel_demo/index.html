@@ -384,12 +384,16 @@ function simulate(args) {
   const addInterval = (key, steps) => { const b = Math.floor(Math.log(steps * dt / edges[0]) / logRatio); if (b >= 0 && b < edges.length - 1) intervals[key][b]++; };
   for (let f = 0; f < state.fish; f++) {
     const gf = g ? drawGain(g, u) : 1, side = gain && gain.side ? v.s_side * normal(u) : 0;
+    const engagedShare = gain && gain.engagement ? v.p_engage / (v.p_engage + v.p_disengage) : 1;
+    let engaged = u() < engagedShare;  // engagement: a Markov chain across the fish's trials, E[s] = 1
     for (let m = 0; m < M; m++) {
+      if (m > 0 && gain && gain.engagement) engaged = u() < (engaged ? 1 - v.p_disengage : v.p_engage);
+      const s = gain && gain.engagement ? (engaged ? 1 : v.c_disengaged) / (v.c_disengaged * (1 - engagedShare) + engagedShare) : 1;
       const row = others ? others[f % others.length] : [], bouts = m < row.length ? row[m] : [];  // steps of the other bouts, null: no such trial
       if (bouts === null) continue;
       present[m]++;
       streams.present[f * M + m] = 1;
-      const h = gain && gain.trial ? gammaDraw(u, v.r_trial, v.r_trial) : 1, x = gf * h, G = gain && gain.ceiling ? x * (1 + v.kappa) / (1 + v.kappa * x) : x;
+      const h = gain && gain.trial ? gammaDraw(u, v.r_trial, v.r_trial) : 1, x = gf * s * h, G = gain && gain.ceiling ? x * (1 + v.kappa) / (1 + v.kappa * x) : x;
       let lastEvent = -Infinity, lastOther = -Infinity, k = 0;
       const lastOn = {ipsi: -Infinity, contra: -Infinity};
       for (let i = 0; i < steps; i++) {

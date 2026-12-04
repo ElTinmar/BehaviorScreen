@@ -134,7 +134,7 @@ def sequential_drive_taus(
 def sequential_trial_drive_taus(
     gain: Union["GammaGain", "ZeroInflatedGain"], a: float, stream: np.ndarray, num_trials: int, drive_exposure: np.ndarray,
     burst_exposure: np.ndarray, drive_rates: np.ndarray, burst_rates: np.ndarray, censored: np.ndarray, block: int = 32,
-    kappa: Optional[float] = None, mu: Optional[np.ndarray] = None,
+    kappa: Optional[float] = None, mu: Optional[np.ndarray] = None, engagement: Optional["Engagement"] = None,
 ) -> np.ndarray:
     """
     sequential_drive_taus with a trial gain h ~ Gamma(a, a) too (rate g h d + b), each stream's intervals in order
@@ -144,6 +144,8 @@ def sequential_trial_drive_taus(
     Nodes in g for what trials with their own gains tell about it (n a / (n + a) events per trial of n), fine
     enough for a trial's own factor (its knee in log g is about 2 / sqrt(n) wide).
     kappa: a ceiling, rate G(mu_f g h) d + b (mu per fish), h integrated numerically (ceiling.log_h_poly_integral).
+    engagement: the gain g s h, the weights carried over (g node, state) and the states moved on by the chain between
+    a fish's trials (its power across trials without events).
     """
     taus = np.empty(len(stream))
     share = np.divide(drive_rates, drive_rates + burst_rates, out=np.ones_like(drive_rates), where=drive_rates + burst_rates > 0)
@@ -170,7 +172,15 @@ def sequential_trial_drive_taus(
         exposure = float(drive_exposure[starts[f0] : ends[f1 - 1]].sum())
         g, W = gain.log_nodes(n_eff, exposure * n_eff / max(n.sum(), 1.0))
         g = g if mu is None else g * mu[fish[f0]]
+        if engagement is not None:  # nodes x states, flattened: g s and its weight
+            g, W = (g[:, None] * np.exp(engagement.log_levels)).ravel(), (W[:, None] + engagement.log_initial).ravel()
+            previous = None
         for s, e in trials:
+            if engagement is not None and previous is not None:
+                steps = np.linalg.matrix_power(engagement.transition, stream[s] - previous)
+                W = logsumexp(W.reshape(-1, 2)[:, :, None] + np.log(steps), axis=1).ravel()
+            if engagement is not None:
+                previous = stream[s]
             L = e - s
             P = np.zeros((L + 1, L + 1))
             P[0, 0] = 1.0
@@ -185,6 +195,8 @@ def sequential_trial_drive_taus(
             taus[s:e] = burst_exposure[s:e] + before - logsumexp(W + after, axis=1)
             W = W + trial_factor(log_coef[L:], g, X[-1:])[0]
             keep = W > W.max() - 50.0
+            if engagement is not None:  # a node with both its states
+                keep = keep.reshape(-1, 2).any(axis=1).repeat(2)
             g, W = g[keep], W[keep]
     return np.maximum(taus, 0.0)
 
@@ -538,22 +550,28 @@ class Frailty(_GainWrapper):
     ceiling: the rate (or its driven part) scales with G(g_f h_fm) = g h (1 + kappa) / (1 + kappa g h) ('kappa'), at
     most (1 + kappa) / kappa times the base's: very active fish and trials gain less than in proportion (ceiling.py).
     Needs a trial gain and a Gamma or lognormal fish gain; time_of_day (only on the driven rate) scales g inside G.
+
+    engagement: the trial gain is s_fm h_fm, the fish engaged (s = 1 / E) or disengaged (s = c / E) in each trial along
+    a Markov chain across its trials ('c_disengaged', 'p_disengage', 'p_engage' per trial; Engagement): busy and
+    quiet trials come in runs. Needs a trial gain on the driven rate and a Gamma or lognormal fish gain, no ceiling.
     """
 
     def __init__(
         self, base_process: PointProcess, gains: GainFamily, trial_gain: bool = False, a_init: float = 5.0, time_of_day: bool = False,
-        ceiling: bool = False,
+        ceiling: bool = False, engagement: bool = False,
     ) -> None:
         super().__init__(base_process, gains)
+        if engagement and not (trial_gain and base_process.gain_scales_drive_only and not ceiling and not isinstance(gains, ZeroInflatedFamily)):
+            raise ValueError("engagement needs a trial gain on a driven rate, a Gamma or lognormal fish gain and no ceiling")
         if ceiling and not (trial_gain and not isinstance(gains, ZeroInflatedFamily) and (base_process.gain_scales_drive_only or not time_of_day)):
             raise ValueError("a ceiling needs a trial gain and a Gamma or lognormal fish gain, and time_of_day only on a driven rate")
         if isinstance(gains, LognormalFamily) and not (base_process.gain_scales_drive_only or trial_gain):
             raise ValueError("lognormal fish gains need a gain on a driven rate (renewal bases) or a trial gain")
         if isinstance(gains, ZeroInflatedFamily) and trial_gain and not base_process.gain_scales_drive_only:
             raise ValueError("a zero-inflated fish gain with a trial gain needs a gain on a driven rate (renewal bases)")
-        self.trial_gain, self.time_of_day, self.ceiling = trial_gain, time_of_day, ceiling
+        self.trial_gain, self.time_of_day, self.ceiling, self.engagement = trial_gain, time_of_day, ceiling, engagement
         self.name = f"{gains.prefix}{gains.word}MixedEffects{self._suffix}[{base_process.name}]{gains.suffix}"
-        self.latex_formula = rf"${gain_formula(base_process, trial_gain, ceiling)},\ {gains.latex}" + (r",\ h_{fm}\sim\Gamma(a,a)" if trial_gain else "") + self._hour_latex + "$"
+        self.latex_formula = rf"${gain_formula(base_process, trial_gain, ceiling, engagement)},\ {gains.latex}" + (r",\ h_{fm}\sim\Gamma(a,a)" if trial_gain else "") + self._hour_latex + "$"
         if trial_gain:
             self.param_names = self.param_names + ["r_trial"]
             self.initial_guesses = self.initial_guesses + [a_init]
@@ -565,6 +583,10 @@ class Frailty(_GainWrapper):
             self.param_names = self.param_names + ["kappa"]
             self.initial_guesses = self.initial_guesses + [0.5]
             self.bounds = self.bounds + [(1e-6, 50.0)]
+        if engagement:
+            self.param_names = self.param_names + ["c_disengaged", "p_disengage", "p_engage"]
+            self.initial_guesses = self.initial_guesses + [0.3, 0.2, 0.5]
+            self.bounds = self.bounds + [(1e-3, 1.0), (1e-3, 0.999), (1e-3, 0.999)]
         self._hour_idx = len(self.param_names)
         if time_of_day:
             self.param_names = self.param_names + ["beta_hour"]
@@ -593,16 +615,16 @@ class Frailty(_GainWrapper):
     @property
     def starts_from(self) -> Optional[str]:
         """
-        With a ceiling, or else time_of_day: the same model without it, whose fit a ladder starts this one from (kappa
-        at its guess, or beta_hour = 0).
+        With a ceiling or engagement, or else time_of_day: the same model without it, whose fit a ladder starts this one
+        from (their parameters at their guesses, or beta_hour = 0).
         """
-        if self.ceiling:
-            return self.name.replace("+Ceiling", "")
+        if self.ceiling or self.engagement:
+            return self.name.replace("+Ceiling", "").replace("+Engagement", "")
         return self.name.replace("+Hour", "") if self.time_of_day else None
 
     @property
     def _suffix(self) -> str:
-        return ("+Trial" if self.trial_gain else "") + ("+Ceiling" if self.ceiling else "") + ("+Hour" if self.time_of_day else "")
+        return ("+Trial" if self.trial_gain else "") + ("+Ceiling" if self.ceiling else "") + ("+Engagement" if self.engagement else "") + ("+Hour" if self.time_of_day else "")
 
     @property
     def _hour_latex(self) -> str:
@@ -649,6 +671,11 @@ class Frailty(_GainWrapper):
     def _kappa(self, params: Optional[List[float]] = None) -> float:
         """The ceiling's kappa: after r_trial."""
         return float((self.params_ if params is None else params)[self._trial_idx + 1])
+
+    def _engagement(self, params: Optional[List[float]] = None) -> "Engagement":
+        """The engagement chain: its three parameters after r_trial."""
+        p = self.params_ if params is None else params
+        return Engagement(*(float(x) for x in p[self._trial_idx + 1 : self._trial_idx + 4]))
 
     def _ceiling_moments(self) -> Dict[str, float]:
         """Mean and squared coefficient of variation of G(g h) under the fitted gains."""
@@ -736,7 +763,12 @@ class Frailty(_GainWrapper):
             drive_rates = drive_rates * jnp.where(stream < drive_exposure.size, mu[jnp.minimum(stream // a["num_trials"], a["num_fish"] - 1)], 1.0)
             drive_exposure = drive_exposure * mu[:, None]
         r = jnp.maximum(params[self._n_base], 1e-8)
-        if self.trial_gain:
+        if self.engagement:
+            log_z = gains_jax.log_nested_engaged_marginal(
+                drive_rates, burst_rates, stream, a["position"], a["max_events"], drive_exposure, a["mask"], self._jax_prior(params),
+                params[self._trial_idx], tuple(params[self._trial_idx + 1 : self._trial_idx + 4]), jnp.asarray(self._gain_nodes), jnp.asarray(self._gain_log_weights),
+            )
+        elif self.trial_gain:
             log_z = gains_jax.log_nested_drive_marginal(
                 drive_rates, burst_rates, stream, a["position"], a["max_events"], drive_exposure, a["mask"],
                 self._jax_prior(params), params[self._trial_idx], jnp.asarray(self._gain_nodes), jnp.asarray(self._gain_log_weights),
@@ -759,7 +791,12 @@ class Frailty(_GainWrapper):
                 log_z = self._drive_ceiling(params, dataset, drive_rates, burst_rates, stream, drive_exposure)[0]
                 return -(constant + float(np.sum(log_z[active] - burst_exposure.sum(axis=1)[active])))
             drive_rates, drive_exposure = self._scale_drive(params, dataset, drive_rates, stream, drive_exposure)
-            if self.trial_gain:
+            if self.engagement:
+                log_z, self._gain_mode = log_nested_engaged_marginal(
+                    drive_rates, burst_rates, stream, drive_exposure, dataset.fish_trial_mask, self._gain(params), self._r_trial(params),
+                    self._engagement(params), self._gain_nodes, self._gain_log_weights, self._fish_modes(dataset),
+                )
+            elif self.trial_gain:
                 log_z, self._gain_mode = log_nested_drive_marginal(
                     drive_rates, burst_rates, stream, drive_exposure, dataset.fish_trial_mask, self._gain(params),
                     self._r_trial(params), self._gain_nodes, self._gain_log_weights, self._fish_modes(dataset),
@@ -822,6 +859,10 @@ class Frailty(_GainWrapper):
         mu = self._hour_factor(self.params_, dataset)[:, None]
         if self.ceiling:  # E[G(mu g h)]: mu inside
             gains = self._drive_ceiling(list(self.params_), dataset, d, b, stream, S, stream_gains=True)[1]
+        elif self.engagement:
+            d, S = self._scale_drive(self.params_, dataset, d, stream, S)
+            gains = mu * posterior_engaged_stream_gains(d, b, stream, S, dataset.fish_trial_mask, self._gain(), self._r_trial(), self._engagement(),
+                                                        self._gain_nodes, self._gain_log_weights, self._fish_modes(dataset))
         elif self.trial_gain:
             d, S = self._scale_drive(self.params_, dataset, d, stream, S)
             gains = mu * posterior_stream_gains(d, b, stream, S, dataset.fish_trial_mask, self._gain(), self._r_trial(),
@@ -853,7 +894,8 @@ class Frailty(_GainWrapper):
         if self.ceiling:
             return self._ceiling_moments()["cv2"]
         fish = super().stream_gain_variance
-        return (1 + fish) * (1 + 1 / self._r_trial()) - 1 if self.trial_gain else fish
+        engaged = self._engagement().second_moment if self.engagement else 1.0
+        return (1 + fish) * engaged * (1 + 1 / self._r_trial()) - 1 if self.trial_gain else fish
 
     def _stream_gain(self, gain: float, rng: np.random.Generator) -> float:
         """A stream's gain: the fish's, times its trial's when there is a trial gain, through the ceiling if any."""
@@ -863,16 +905,25 @@ class Frailty(_GainWrapper):
         stream = gain * rng.gamma(a, 1.0 / a)
         return float(ceilings.ceiling(stream, self._kappa())) if self.ceiling else stream
 
-    def simulate_stream(self, dataset: PointProcessDataset, t_idx: int, gain: float, rng: np.random.Generator, **history: np.ndarray) -> Union[np.ndarray, Tuple[np.ndarray, dict]]:
-        return self.base_process.simulate_stream(dataset, t_idx, self._stream_gain(gain, rng), rng, **history)
+    def simulate_stream(self, dataset: PointProcessDataset, t_idx: int, gain: Union[float, np.ndarray], rng: np.random.Generator, **history: np.ndarray) -> Union[np.ndarray, Tuple[np.ndarray, dict]]:
+        """gain: the fish's, or with engagement, per trial (_fish_draws)."""
+        return self.base_process.simulate_stream(dataset, t_idx, self._stream_gain(np.atleast_1d(gain)[t_idx % np.size(gain)], rng), rng, **history)
 
     def _fish_draws(
         self, num_fish: int, rng: np.random.Generator, dataset: Optional[PointProcessDataset] = None, latent: Optional[np.ndarray] = None,
         gains: Optional[np.ndarray] = None,
     ) -> list:
-        """Each fish's gain, times mu_f (time_of_day: needs the dataset)."""
+        """Each fish's gain, times mu_f (time_of_day: needs the dataset), with engagement times its path per trial."""
         draws = PointProcess._fish_draws(self, num_fish, rng, latent=latent, gains=gains)
-        return draws if not self.time_of_day else list(np.asarray(draws) * self._hour_factor(self.params_, dataset))
+        draws = draws if not self.time_of_day else list(np.asarray(draws) * self._hour_factor(self.params_, dataset))
+        return self._engaged(draws, dataset, rng)
+
+    def _engaged(self, gains: list, dataset: Optional[PointProcessDataset], rng: np.random.Generator) -> list:
+        """With engagement, each fish's gain times its engagement path over the dataset's trials."""
+        if not self.engagement:
+            return gains
+        chain = self._engagement()
+        return [g * chain.draw_path(rng, dataset.num_trials) for g in gains]
 
     def _stream_tau_values(self, dataset: PointProcessDataset) -> StreamTaus:
         """
@@ -925,7 +976,8 @@ class Frailty(_GainWrapper):
             mu = mu[stream // dataset.num_trials]
             drive, drive_rates = drive * mu, drive_rates * mu
             if self.trial_gain:
-                taus = sequential_trial_drive_taus(self._gain(), self._r_trial(), stream, dataset.num_trials, drive, burst, drive_rates, burst_rates, censored)
+                taus = sequential_trial_drive_taus(self._gain(), self._r_trial(), stream, dataset.num_trials, drive, burst, drive_rates, burst_rates, censored,
+                                                   engagement=self._engagement() if self.engagement else None)
             else:
                 taus = sequential_drive_taus(self._gain(), stream // dataset.num_trials, drive, burst, drive_rates, burst_rates, censored)
         ends = np.flatnonzero(censored)[:-1] + 1
@@ -1160,8 +1212,21 @@ def _nested_drive_integrand(
     if isinstance(gain, ZeroInflatedGain):
         v = np.hstack([v, np.full((n_fish, 1), np.log(max(gain.c, 1e-300)))])
         log_measure = np.hstack([np.log(max(1 - gain.pi, 1e-300)) + log_measure, np.full((n_fish, 1), np.log(max(gain.pi, 1e-300)))])
-    log_c = np.log(a + np.exp(v).repeat(n_trials, axis=0) * S.ravel()[:, None])  # streams x nodes
-    log_x = v.repeat(n_trials, axis=0) - log_c
+    log_total = np.bincount(stream, weights=np.log(total), minlength=S.size)
+    log_z, log_x = _drive_log_z(log_coef, log_total, S, a, v.repeat(n_trials, axis=0))
+    log_integrand = log_measure + (mask.ravel()[:, None] * log_z).reshape(n_fish, n_trials, -1).sum(axis=1)
+    return log_coef, k, log_x, log_integrand, mode
+
+
+def _drive_log_z(log_coef: np.ndarray, log_total: np.ndarray, S: np.ndarray, a: float, v: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    Each stream's log integral over h ~ Gamma(a, a) at the log gains v (streams x nodes): a^a prod(d + b) (a + g S)^-a
+    sum_k P_k (a)_k x^k, x = g / (a + g S) (log_coef: log P_k (a)_k; Horner, in log space where it under- or
+    overflows). Also log x.
+    """
+    k = np.arange(log_coef.shape[1])
+    log_c = np.log(a + np.exp(v) * S.ravel()[:, None])
+    log_x = v - log_c
     peak = log_coef.max(axis=1, keepdims=True)
     coef, x, poly = np.exp(log_coef - peak), np.exp(log_x), 0.0
     for j in k[::-1]:  # Horner: sum_k coef_k x^k
@@ -1171,16 +1236,134 @@ def _nested_drive_integrand(
     bad = np.nonzero(~np.isfinite(log_poly))  # every term under- or overflowed: the same sum in log space
     if len(bad[0]):
         log_poly[bad] = logsumexp(log_coef[bad[0]] + k * log_x[bad][:, None], axis=1)
+    return (a * np.log(a) + log_total)[:, None] - a * log_c + log_poly, log_x
+
+
+@dataclass(frozen=True)
+class Engagement:
+    """
+    A fish engaged (s = 1 / E) or disengaged (s = c / E) in each trial, a Markov chain across its trials (from the
+    stationary distribution): p_disengage, p_engage per trial; E normalizes E[s] to 1.
+    """
+
+    c: float
+    p_disengage: float
+    p_engage: float
+
+    @property
+    def engaged(self) -> float:
+        """Stationary share of engaged trials."""
+        return self.p_engage / (self.p_engage + self.p_disengage)
+
+    @property
+    def log_levels(self) -> np.ndarray:
+        """log s, disengaged then engaged."""
+        return np.log([self.c, 1.0]) - np.log(self.c * (1 - self.engaged) + self.engaged)
+
+    @property
+    def log_initial(self) -> np.ndarray:
+        return np.log([1 - self.engaged, self.engaged])
+
+    @property
+    def transition(self) -> np.ndarray:
+        """P(next state | state), rows: disengaged, engaged."""
+        return np.array([[1 - self.p_engage, self.p_engage], [self.p_disengage, 1 - self.p_disengage]])
+
+    def draw_path(self, rng: np.random.Generator, n_trials: int) -> np.ndarray:
+        """s per trial along one chain."""
+        state = [rng.random() < self.engaged]
+        for _ in range(n_trials - 1):
+            state.append(rng.random() < self.transition[int(state[-1]), 1])
+        return np.exp(self.log_levels[np.array(state, dtype=int)])
+
+    @property
+    def second_moment(self) -> float:
+        return float(np.exp(2 * self.log_levels) @ np.exp(self.log_initial))
+
+
+def _engaged_forward(log_z: np.ndarray, mask: np.ndarray, engagement: Engagement) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    log of each fish's sum over its state paths (forward algorithm) and the forward log weights per trial; log_z:
+    fish x trial x nodes x state, mask: fish x trial (an invalid trial: no emission, the chain goes on).
+    """
+    log_z = log_z * mask[:, :, None, None]
+    log_t = np.log(engagement.transition)
+    alpha = np.empty_like(log_z)
+    alpha[:, 0] = engagement.log_initial + log_z[:, 0]
+    for m in range(1, log_z.shape[1]):
+        alpha[:, m] = logsumexp(alpha[:, m - 1, :, :, None] + log_t, axis=-2) + log_z[:, m]
+    return logsumexp(alpha[:, -1], axis=-1), alpha
+
+
+def _engaged_terms(
+    drive_rates: np.ndarray, burst_rates: np.ndarray, stream: np.ndarray, S: np.ndarray, mask: np.ndarray, gain: Union[GammaGain, LognormalGain],
+    a: float, engagement: Engagement, nodes: np.ndarray, log_weights: np.ndarray, mode: np.ndarray, recentrings: int = 2,
+) -> Tuple[np.ndarray, ...]:
+    """
+    log_nested_engaged_marginal's pieces at its final nodes: v, each node's log term (fish x nodes), the forward
+    weights, the log trial integrals (fish x trial x nodes x state), log x of each state, log P_k (a)_k, the modes.
+    """
+    n_fish, n_trials = S.shape
+    total = np.maximum(drive_rates + burst_rates, 1e-300)
+    pmf = poisson_binomial(drive_rates / total, stream, S.size)
+    with np.errstate(divide="ignore"):
+        log_coef = np.log(pmf) + gammaln(a + np.arange(pmf.shape[1])) - gammaln(a)
     log_total = np.bincount(stream, weights=np.log(total), minlength=S.size)
-    log_z = (a * np.log(a) + log_total)[:, None] - a * log_c + log_poly
-    log_integrand = log_measure + (mask.ravel()[:, None] * log_z).reshape(n_fish, n_trials, -1).sum(axis=1)
-    return log_coef, k, log_x, log_integrand, mode
+    start, sd = _drive_gain_mode(drive_rates, burst_rates, stream, S, mask, gain, a, mode)
+    mode = start
+    for recentring in range(recentrings + 1):
+        v = mode[:, None] + sd[:, None] * nodes
+        pieces = [_drive_log_z(log_coef, log_total, S, a, v.repeat(n_trials, axis=0) + level) for level in engagement.log_levels]
+        log_z = np.stack([z for z, _ in pieces], axis=-1).reshape(n_fish, n_trials, len(nodes), 2)
+        log_lik, alpha = _engaged_forward(log_z, mask, engagement)
+        log_terms = log_weights + nodes**2 / 2 + gain.log_prior(v) + log_lik
+        if recentring == recentrings:
+            return v, log_terms, alpha, log_z, np.stack([x for _, x in pieces], axis=-1), log_coef, mode, sd, start
+        p = np.exp(log_terms - logsumexp(log_terms, axis=1, keepdims=True))
+        mode = (p * v).sum(axis=1)
+        sd = np.clip(np.sqrt((p * (v - mode[:, None]) ** 2).sum(axis=1)), 1e-3, 3.0)
 
 
-def gain_formula(base: PointProcess, trial_gain: bool, ceiling: bool = False) -> str:
+def log_nested_engaged_marginal(
+    drive_rates: np.ndarray, burst_rates: np.ndarray, stream: np.ndarray, S: np.ndarray, mask: np.ndarray, gain: Union[GammaGain, LognormalGain],
+    a: float, engagement: Engagement, nodes: np.ndarray, log_weights: np.ndarray, mode: np.ndarray,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    log_nested_drive_marginal with the fish's engagement (Engagement) scaling its trials' gains: for each node of g,
+    the trials' Gamma integrals at g s for both states, summed over the state paths (forward algorithm). The nodes
+    start where log_nested_drive_marginal's do (also returned, for the next start) and are recentred twice on the
+    posterior's own mean and standard deviation.
+    """
+    _, log_terms, _, _, _, _, _, sd, start = _engaged_terms(drive_rates, burst_rates, stream, S, mask, gain, a, engagement, nodes, log_weights, mode)
+    return logsumexp(log_terms, axis=1) + np.log(sd) + 0.5 * np.log(2 * np.pi), start
+
+
+def posterior_engaged_stream_gains(
+    drive_rates: np.ndarray, burst_rates: np.ndarray, stream: np.ndarray, S: np.ndarray, mask: np.ndarray, gain: Union[GammaGain, LognormalGain],
+    a: float, engagement: Engagement, nodes: np.ndarray, log_weights: np.ndarray, mode: np.ndarray,
+) -> np.ndarray:
+    """Posterior mean of g s h per stream (fish x trial): forward-backward over the states at every node of g."""
+    v, log_terms, alpha, log_z, log_x, log_coef, *_ = _engaged_terms(drive_rates, burst_rates, stream, S, mask, gain, a, engagement, nodes, log_weights, mode)
+    n_fish, n_trials = S.shape
+    log_t = np.log(engagement.transition)
+    masked = log_z * mask[:, :, None, None]
+    beta = np.zeros_like(alpha)
+    for m in range(n_trials - 2, -1, -1):
+        beta[:, m] = logsumexp(log_t + (masked[:, m + 1] + beta[:, m + 1])[..., None, :], axis=-1)
+    state = alpha + beta - logsumexp(alpha[:, -1], axis=-1)[:, None, :, None]  # log P(node's paths through the state | data, node)
+    node = np.exp(log_terms - logsumexp(log_terms, axis=1, keepdims=True))  # fish x nodes
+    k = np.arange(log_coef.shape[1])
+    terms = log_coef[:, None, None, :] + k * log_x[..., None]  # streams x nodes x states x k
+    log_gh = log_x + logsumexp(terms + np.log(a + k), axis=-1) - logsumexp(terms, axis=-1)  # g s E[h | g s]
+    weights = node[:, None, :, None] * np.exp(state)
+    return (weights * np.exp(log_gh.reshape(n_fish, n_trials, len(nodes), 2))).sum(axis=(2, 3))
+
+
+def gain_formula(base: PointProcess, trial_gain: bool, ceiling: bool = False, engagement: bool = False) -> str:
     """The base's formula (LaTeX, no $) with the gains where they act: its driven rate only, or all of it (through a ceiling)."""
-    gain = r"g_f h_{fm}" if trial_gain else "g_f"
+    gain = (r"g_f s_{fm} h_{fm}" if engagement else r"g_f h_{fm}") if trial_gain else "g_f"
     definition = r",\ G(x) = \frac{x(1+\kappa)}{1+\kappa x}" if ceiling else ""
+    definition += r",\ s_{fm} \propto \{c, 1\}\ \text{(Markov across trials)}" if engagement else ""
     gain = f"G({gain})" if ceiling else gain
     if base.gain_scales_drive_only:
         return base.latex_with_gain(gain).strip("$") + definition
@@ -1209,11 +1392,11 @@ class SideFrailty(Frailty):
 
     def __init__(
         self, base_process: PointProcess, r_init: float = 5.0, s_init: float = 0.5, n_nodes: int = 15, trial_gain: bool = False,
-        gains: Optional[GainFamily] = None, time_of_day: bool = False, ceiling: bool = False,
+        gains: Optional[GainFamily] = None, time_of_day: bool = False, ceiling: bool = False, engagement: bool = False,
     ) -> None:
         """gains: the fish gain's family (default Gamma(r, r), r_init)."""
         gains = gains or GammaFamily(r_init)
-        super().__init__(base_process, gains, trial_gain=trial_gain, time_of_day=time_of_day, ceiling=ceiling)
+        super().__init__(base_process, gains, trial_gain=trial_gain, time_of_day=time_of_day, ceiling=ceiling, engagement=engagement)
         self.param_names = self.param_names + ["s_side"]
         self.initial_guesses = self.initial_guesses + [s_init]
         self.bounds = self.bounds + [(1e-3, 5.0)]
@@ -1224,7 +1407,7 @@ class SideFrailty(Frailty):
         side = (r"P_{preferred} = \sigma(\log D + u_f)" if isinstance(base_process, SidedSurvivalProcess)
                 else r"P_{ipsi} = \sigma(\log(\lambda_{ipsi}/\lambda_{contra}) + u_f)")
         self.latex_formula = (
-            rf"${gain_formula(base_process, trial_gain, ceiling)},\ {gains.latex},\ "
+            rf"${gain_formula(base_process, trial_gain, ceiling, engagement)},\ {gains.latex},\ "
             + side
             + r",\ u_f\sim N(0,s^2)"
             + (r",\ h_{fm}\sim\Gamma(a,a)" if trial_gain else "")
@@ -1300,10 +1483,11 @@ class SideFrailty(Frailty):
         """(gain, side shift u) per fish; the gain times mu_f (time_of_day: needs the dataset)."""
         gains = self._fish_gains(num_fish, rng, latent, gains)
         gains = gains * self._hour_factor(self.params_, dataset) if self.time_of_day else gains
-        return list(zip(gains, rng.normal(0.0, self.params_[-1], num_fish)))
+        return list(zip(self._engaged(list(gains), dataset, rng), rng.normal(0.0, self.params_[-1], num_fish)))
 
     def simulate_stream(self, dataset: PointProcessDataset, t_idx: int, draw: Tuple[float, float], rng: np.random.Generator, **history: np.ndarray) -> Union[np.ndarray, Tuple[np.ndarray, dict]]:
         gain, u = draw
+        gain = np.atleast_1d(gain)[t_idx % np.size(gain)]
         return self.base_process.simulate_stream(dataset, t_idx, self._stream_gain(gain, rng), rng, side_shift=u, **history)
 
 
@@ -1410,8 +1594,9 @@ class _ZeroInflatedProperties:
 class GammaMixedEffectsProcess(Frailty):
     def __init__(
         self, base_process: PointProcess, r_init: float = 5.0, trial_gain: bool = False, time_of_day: bool = False, ceiling: bool = False,
+        engagement: bool = False,
     ) -> None:
-        super().__init__(base_process, GammaFamily(r_init), trial_gain=trial_gain, time_of_day=time_of_day, ceiling=ceiling)
+        super().__init__(base_process, GammaFamily(r_init), trial_gain=trial_gain, time_of_day=time_of_day, ceiling=ceiling, engagement=engagement)
 
 
 class ZeroInflatedGammaMixedEffectsProcess(_ZeroInflatedProperties, Frailty):

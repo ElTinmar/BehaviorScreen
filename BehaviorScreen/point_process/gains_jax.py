@@ -362,3 +362,51 @@ def log_nested_drive_ceiling(
         sd = jnp.clip(jnp.sqrt((p * (v - mode[:, None]) ** 2).sum(axis=1)), 1e-3, 3.0)
     _, terms = node_terms(mode, sd, log_P, log_total, S, prior, a, kappa)
     return jax.scipy.special.logsumexp(terms, axis=1) + jnp.log(sd) + 0.5 * jnp.log(2 * jnp.pi)
+
+
+def engagement_terms(c: jnp.ndarray, p_disengage: jnp.ndarray, p_engage: jnp.ndarray) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+    """frailty.Engagement's log levels, log initial distribution and log transition matrix."""
+    engaged = p_engage / (p_engage + p_disengage)
+    log_levels = jnp.log(jnp.stack([c, jnp.ones_like(c)])) - jnp.log(c * (1 - engaged) + engaged)
+    log_t = jnp.log(jnp.stack([jnp.stack([1 - p_engage, p_engage]), jnp.stack([p_disengage, 1 - p_disengage])]))
+    return log_levels, jnp.log(jnp.stack([1 - engaged, engaged])), log_t
+
+
+def log_nested_engaged_marginal(
+    drive_rates: jnp.ndarray, burst_rates: jnp.ndarray, stream: jnp.ndarray, position: jnp.ndarray, max_events: int, S: jnp.ndarray,
+    mask: jnp.ndarray, prior: GainPrior, a: jnp.ndarray, engagement: Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray],
+    nodes: jnp.ndarray, log_weights: jnp.ndarray, recentrings: int = 2,
+) -> jnp.ndarray:
+    """frailty.log_nested_engaged_marginal (engagement: c, p_disengage, p_engage), started from g's mode without engagement."""
+    n_fish, n_trials = S.shape
+    total = jnp.maximum(drive_rates + burst_rates, 1e-300)
+    pmf = poisson_binomial(drive_rates / total, stream, position, S.size, max_events)
+    k = jnp.arange(max_events + 1)
+    log_coef = jnp.where(pmf > 0, jnp.log(jnp.where(pmf > 0, pmf, 1.0)), -jnp.inf) + gammaln(a + k) - gammaln(a)
+    log_total = segment_sum(jnp.log(total), stream, S.size)
+    mode, sd = _drive_mode(drive_rates, burst_rates, stream, S, mask, prior, a)
+
+    def node_terms(mode: jnp.ndarray, sd: jnp.ndarray, log_coef, log_total, S, prior, a, engagement) -> Tuple[jnp.ndarray, jnp.ndarray]:
+        log_levels, log_initial, log_t = engagement_terms(*engagement)
+        v = mode[:, None] + sd[:, None] * nodes
+        v_streams = jnp.repeat(v, n_trials, axis=0)[..., None] + log_levels  # streams x nodes x state
+        log_c = jnp.log(a + jnp.exp(v_streams) * S.ravel()[:, None, None])
+        log_poly = jax.scipy.special.logsumexp(log_coef[:, None, None, :] + k * (v_streams - log_c)[..., None], axis=-1)
+        log_z = (a * jnp.log(a) + log_total)[:, None, None] - a * log_c + log_poly
+        log_z = (log_z * mask.ravel()[:, None, None]).reshape(n_fish, n_trials, len(nodes), 2)
+
+        def step(alpha: jnp.ndarray, emission: jnp.ndarray) -> Tuple[jnp.ndarray, None]:
+            return jax.scipy.special.logsumexp(alpha[..., :, None] + log_t, axis=-2) + emission, None
+
+        alpha, _ = jax.lax.scan(step, log_initial + log_z[:, 0], jnp.moveaxis(log_z[:, 1:], 1, 0))
+        return v, log_weights + nodes**2 / 2 + prior.log_density(v) + jax.scipy.special.logsumexp(alpha, axis=-1)
+
+    frozen = tuple(jax.lax.stop_gradient(x) for x in (log_coef, log_total, S)) + (prior.frozen(), jax.lax.stop_gradient(a),
+                                                                                  tuple(jax.lax.stop_gradient(x) for x in engagement))
+    for _ in range(recentrings):
+        v, terms = node_terms(mode, sd, *frozen)
+        p = jnp.exp(terms - jax.scipy.special.logsumexp(terms, axis=1, keepdims=True))
+        mode = (p * v).sum(axis=1)
+        sd = jnp.clip(jnp.sqrt((p * (v - mode[:, None]) ** 2).sum(axis=1)), 1e-3, 3.0)
+    _, terms = node_terms(mode, sd, log_coef, log_total, S, prior, a, engagement)
+    return jax.scipy.special.logsumexp(terms, axis=1) + jnp.log(sd) + 0.5 * jnp.log(2 * jnp.pi)

@@ -448,7 +448,10 @@ def get_model_config() -> Dict[str, dict]:
             + [side_gamma(sided(RateKernelFactory.phototaxis_dip_exgaussian_peak(), RateKernelFactory.phototaxis_contra()), trial_gain=True, ceiling=True)]
             # rung 11 with the ceiling
             + [side_gamma(sided_renewal(saturating_trials(RateKernelFactory.phototaxis_dip_exgaussian_peak()),
-                                        saturating_trials(RateKernelFactory.phototaxis_contra())), trial_gain=True, time_of_day=True, ceiling=True)],
+                                        saturating_trials(RateKernelFactory.phototaxis_contra())), trial_gain=True, time_of_day=True, ceiling=True)]
+            # rung 11 with engagement: trial gains that come in runs (a Markov chain across each fish's trials)
+            + [side_gamma(sided_renewal(saturating_trials(RateKernelFactory.phototaxis_dip_exgaussian_peak()),
+                                        saturating_trials(RateKernelFactory.phototaxis_contra())), trial_gain=True, time_of_day=True, engagement=True)],
         ),
         "omr_lateral": experiment(
             dataset(LATERAL_TURNS, [IPSI, CONTRA], 9.0, epoch_name=gratings),
