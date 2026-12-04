@@ -1,9 +1,9 @@
 """
 One-off figure helper: prey capture sequences (convergent saccade, J-turns, divergent saccade), looming escapes,
-pinwheel trials full of contralateral saccades (the optokinetic fast phases) or grating trials full of ipsilateral
-turns (high-angle and routine), over their first WINDOW_S.
+pinwheel trials full of contralateral saccades (the optokinetic fast phases) or grating and phototaxis trials full of
+ipsilateral turns (high-angle and routine), over their first WINDOW_S.
 
-    python behavior_sequences.py <prey|looming|pinwheel|grating> <screen root> <bouts.csv> <saccades.csv>   # tables relative to the root (or absolute)
+    python behavior_sequences.py <prey|looming|pinwheel|grating|phototaxis> <screen root> <bouts.csv> <saccades.csv>   # tables relative to the root (or absolute)
 
 finds the sequences in the tables, measures the traces (noise and artifacts) of those in the MAX_RECORDINGS recordings
 holding the best ones, writes them to <stimulus>_sequences.csv and draws the cleanest N_SHOWN in one grid,
@@ -14,6 +14,7 @@ Megabouts results are read from the .npz, or from the old .pkl (in memory, nothi
 The tables are the merged ones (line, condition, file / fish columns); times are seconds from the first video frame.
 """
 import pickle
+from functools import partial
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -41,8 +42,9 @@ ESCAPES = {bouts_category_name.index(name) for name in ("short_latency_C_start",
 TURNS = {bouts_category_name.index(name) for name in ("high_angle_turn", "routine_turn")}
 PREY_EPOCH, LOOMING_EPOCH = r"prey capture (left|right)$", r"looming (left|right)$"
 PINWHEEL_EPOCH, GRATING_EPOCH = r"pinwheel (clockwise|counter-clockwise)$", r"grating (left|right)$"
-WINDOW_S = 10.0  # looming, pinwheel and grating: the first seconds of the trial shown (pinwheel and grating: also searched)
-MIN_EVENTS = 3  # pinwheel: contralateral saccades, grating: ipsilateral turns, in the window
+PHOTOTAXIS_EPOCH = r"phototaxis bright (left|right)$"
+WINDOW_S = 10.0  # looming, pinwheel, grating and phototaxis: the first seconds of the trial shown (all but looming: also searched)
+MIN_EVENTS = 3  # pinwheel: contralateral saccades, grating and phototaxis: ipsilateral turns, in the window
 LINES = ["WT"]  # searched lines; None for all
 MAX_SEQUENCE_S = 8.0
 MARGIN_S = (0.5, 1.0)  # shown before the stimulus onset and after the sequence (prey: the divergent saccade)
@@ -178,13 +180,13 @@ def find_pinwheel(bouts_csv: Path, saccades_csv: Path) -> pd.DataFrame:
     return pd.DataFrame(rows).sort_values(["purity", "contra"], ascending=False, ignore_index=True)
 
 
-def find_grating(bouts_csv: Path, saccades_csv: Path) -> pd.DataFrame:
+def find_turns(epochs: str, bouts_csv: Path, saccades_csv: Path) -> pd.DataFrame:
     """
-    Left and right grating trials with at least MIN_EVENTS ipsilateral turns (high-angle and routine, towards the
-    motion) in their first WINDOW_S, classified with a mean confidence of MIN_PROBA; the purest (every bout an
+    Trials of the epochs with at least MIN_EVENTS ipsilateral turns (high-angle and routine; grating: towards the
+    motion, phototaxis: towards the bright side) in their first WINDOW_S, classified with a mean confidence of MIN_PROBA; the purest (every bout an
     ipsilateral turn) and fullest first.
     """
-    bouts = trial_windows(pd.read_csv(bouts_csv, low_memory=False), "time_start", GRATING_EPOCH)
+    bouts = trial_windows(pd.read_csv(bouts_csv, low_memory=False), "time_start", epochs)
     rows = []
     for (line, condition, fish, epoch_s), trial in tqdm(bouts.groupby(["line", "condition", "file", "epoch_s"]), desc="Searching trials"):
         turns = (trial.category.isin(TURNS) & (trial.laterality == Laterality.IPSILATERAL)).sum()
@@ -197,7 +199,8 @@ def find_grating(bouts_csv: Path, saccades_csv: Path) -> pd.DataFrame:
 
 STIMULI = {  # how to find, then rank last
     "prey": (find_prey, ["purity", "j_turns"]), "looming": (find_looming, ["proba"]),
-    "pinwheel": (find_pinwheel, ["purity", "contra"]), "grating": (find_grating, ["purity", "turns"]),
+    "pinwheel": (find_pinwheel, ["purity", "contra"]), "grating": (partial(find_turns, GRATING_EPOCH), ["purity", "turns"]),
+    "phototaxis": (partial(find_turns, PHOTOTAXIS_EPOCH), ["purity", "turns"]),
 }
 
 
