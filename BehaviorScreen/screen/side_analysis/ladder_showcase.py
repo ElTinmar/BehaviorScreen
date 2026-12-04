@@ -41,7 +41,7 @@ REPETITION_COLORS = plt.get_cmap("YlOrBr")  # light to dark: first to last repet
 TIME_SHOWN_S = 10.0  # the rate panels' time axis: the start of the trial
 REBIN = 2  # dataset bins per bin of the trial rates (0.05 s -> 0.1 s)
 GOF_REPLICATES = 100  # as the fit run's dashboards
-PREY_ARC_DEG = 70  # the prey's sweep (PREY_STIM_FREQ: its speed over twice this)
+PREY_ARC_DEG = (20, 90)  # the prey's sweep, from and to (PREY_STIM_FREQ: its speed over twice its span)
 STIMULUS_HEIGHT = 0.6  # the stimulus row's height, in rung rows
 RATE_WIDTH = 2.6  # the rate panels' width, in heights (the other panels are square)
 COLUMNS = ["", "Time rescaling (KS plot)", "Events per trial", "Inter-event intervals"]
@@ -150,17 +150,30 @@ def style(ax: plt.Axes) -> None:
 
 
 def plot_stimulus(position: plt.Axes, phase: plt.Axes) -> None:
-    """The prey's position along its arc and its phase over the rate panels' time (ZebVR's cosine sweep, from trial start)."""
+    """The prey's azimuth and its phase over the rate panels' time (ZebVR's cosine sweep, from trial start)."""
     t = np.linspace(0, TIME_SHOWN_S, 2000)
     cycle = PREY_STIM_FREQ * t
-    position.plot(t, PREY_ARC_DEG * (1 - np.cos(2 * np.pi * cycle)) / 2, color=INK, lw=1.2)
+    start, stop = PREY_ARC_DEG
+    position.plot(t, start + (stop - start) * (1 - np.cos(2 * np.pi * cycle)) / 2, color=INK, lw=1.2)
     phase.plot(t, 2 * np.pi * (cycle % 1), color=INK, lw=1.2)
-    position.set(ylabel="Prey along\nits arc (°)", yticks=[0, PREY_ARC_DEG])
+    position.set(ylabel="Prey\nazimuth (°)", yticks=PREY_ARC_DEG)
     phase.set(ylabel="Phase (rad)", yticks=[0, np.pi, 2 * np.pi], yticklabels=["0", "π", "2π"])
     position.set_title("Prey stimulus, and the rate (right and left averaged)", fontsize=11)
     for ax in (position, phase):
         style(ax)
         ax.tick_params(labelbottom=False)
+
+
+def mark_phases(model: PointProcess, axes: list) -> None:
+    """Faint vertical lines where the stimulus' phase equals the model's phi1 (solid) and phi2 (dotted), on every axes."""
+    omega = 2 * np.pi * PREY_STIM_FREQ
+    for name, ls in (("phi1", "-"), ("phi2", ":")):
+        phase = model.param_dict_[name] % (2 * np.pi)
+        for t in np.arange(phase, omega * TIME_SHOWN_S, 2 * np.pi) / omega:
+            for ax in axes:
+                ax.axvline(t, color=INK, alpha=0.2, lw=0.8, ls=ls, zorder=0)
+        axes[1].plot([], [], color=INK, alpha=0.4, lw=0.8, ls=ls, label=f"$\\phi_{name[-1]}$, best model by AIC")
+    axes[1].legend(loc="upper left", bbox_to_anchor=(1.0, 1.0), fontsize=8, frameon=False)
 
 
 def plot_aic(aic: pd.Series, ax: plt.Axes) -> None:
@@ -223,6 +236,8 @@ def main() -> None:
             if row < len(models) - 1:
                 ax.set_xlabel("")
     shutil.rmtree(scratch)
+    best = min((model for model, _ in models.values() if "phi1" in model.param_names), key=lambda m: m.aic)
+    mark_phases(best, stimulus + rate_axes)
     plot_aic(pd.Series({role: model.aic for role, (model, _) in models.items()}), fig.add_subplot(grid[2:, 4]))
     fig.align_ylabels(fig.axes)
     fig.canvas.draw()  # laid out: the rate panels' width (fixed by their aspect) given to the stimulus rows, the layout frozen
