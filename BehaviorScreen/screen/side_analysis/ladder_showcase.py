@@ -7,11 +7,14 @@ on the right, their AICs.
     python -m BehaviorScreen.screen.side_analysis.ladder_showcase -d <data root> <models folder> <output folder>
 
 models folder: <control fits>/prey_capture_ipsi/models of a finished fit run (fit_records.json).
-Each rung's GOF replicates are read from its gof_replicates folder: a rung without them stops the script (none are computed).
+Each rung's GOF replicates are read from a copy of its gof_replicates folder (none are computed, the folder is never
+changed). Fits and replicates made on other data, code or checks are used anyway and reported as OUTDATED.
 """
 import argparse
 import json
 import pickle
+import shutil
+import tempfile
 import warnings
 from pathlib import Path
 from typing import Any, Callable, Tuple
@@ -19,6 +22,7 @@ from typing import Any, Callable, Tuple
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from scipy.optimize import OptimizeResult
 
 from BehaviorScreen.point_process.dataset import PointProcessDataset
 from BehaviorScreen.point_process.diagnostics import INK, SERIES
@@ -35,35 +39,49 @@ RUNGS = {"Homogeneous Poisson": 0, "Best Poisson": 5, "Poisson, fish and trial g
 N_SHOWN = 3  # first, middle and last repetition (a right and a left trial)
 REBIN = 10  # dataset bins per bin of the trial rates (0.05 s -> 0.5 s)
 GOF_REPLICATES = 100  # as the fit run's dashboards
+COLUMNS = ["Rate (right and left averaged)", "Time rescaling", "Events per trial", "Gap after an event"]
 
 
-def fitted(model: PointProcess, model_dir: Path, dataset: PointProcessDataset) -> PointProcess:
-    """The model at its saved fit, if the current code and data reproduce its saved NLL (as a fit run checks)."""
-    verdict = reuse_saved_fit(model, load_fit_records(model_dir).get(model.name), dataset)
-    if not verdict.startswith("reused"):
-        raise RuntimeError(f"{model.name}: {verdict.replace(': refitting', '')}; refit it first")
-    return model
-
-
-def saved_replicates(store: Path, model: PointProcess, dataset: PointProcessDataset) -> Path:
+def fitted(model: PointProcess, model_dir: Path, dataset: PointProcessDataset) -> Tuple[PointProcess, bool]:
     """
-    store, if it holds GOF_REPLICATES replicates of the model's current fit on this data; raises otherwise, before the
-    bootstrap would delete them (it clears a store saved for anything else) and compute new ones.
+    The model at its saved fit, and whether it is outdated: the current code and data no longer reproduce its saved NLL
+    (a fit run would refit it); plotted anyway.
     """
-    key = json.loads((store / "key.json").read_text()) if (store / "key.json").exists() else {}
+    record = load_fit_records(model_dir)[model.name]
+    verdict = reuse_saved_fit(model, record, dataset)
+    if verdict.startswith("reused"):
+        return model, False
+    print(f"OUTDATED {model.name}: {verdict.replace(': refitting', '')}; plotted from its saved fit anyway")
+    params = np.asarray(record["params"], dtype=float)
+    model.set_params(params)
+    model.fit_result = OptimizeResult(x=params, fun=model.nll(params, dataset), success=True)
+    return model, True
+
+
+def replicate_copy(store: Path, model: PointProcess, dataset: PointProcessDataset, scratch: Path) -> Tuple[Path, int, bool]:
+    """
+    A copy of store in scratch whose key is the current one, so the bootstrap reuses its replicates as they are and
+    computes none (the original is never touched); how many it holds from replicate 0 on without a gap; and whether
+    they are outdated: made for another fit, data or list of checks.
+    """
+    copy = scratch / store.parent.name
+    shutil.copytree(store, copy)
+    key = json.loads((copy / "key.json").read_text()) if (copy / "key.json").exists() else {}
     current = {"params": [float(p) for p in model.params_], "n_fish": dataset.num_fish, "n_events": len(dataset.event_times), "statistics": list(CHECKS)}
-    saved = sorted(store.glob("*.pkl"))
-    stale = [name for name, value in current.items() if key.get(name) != value]
-    if saved:  # a store adopted from before keys has the current key, whatever its replicates hold
-        with open(saved[0], "rb") as f:
-            statistics = pickle.load(f)[0]
-        missing = [name for name in CHECKS if name not in statistics]
-        if missing:
-            print(f"{store}: replicates from before the checks {missing}, left out of the p-values")
-    if stale or len(saved) < GOF_REPLICATES:
-        raise RuntimeError(f"{store}: no {GOF_REPLICATES} GOF replicates of {model.name} as fitted now "
-                           f"({len(saved)} saved, differing: {stale or 'none'}); run its dashboard first")
-    return store
+    outdated = [name for name, value in current.items() if key.get(name) != value]
+    fixed = {"desc": "Parametric GOF bootstrap", "seed": 42, "parametric": True, "refit": True, "refit_n_starts": 1}  # parametric_gof_bootstrap's
+    (copy / "key.json").write_text(json.dumps(fixed | current))
+    saved = {int(path.stem) for path in copy.glob("*.pkl")}
+    n = next(i for i in range(len(saved) + 1) if i not in saved)
+    if not n:
+        raise RuntimeError(f"{store}: no saved GOF replicates (from replicate 0 on); run {model.name}'s dashboard first")
+    with open(copy / "00000.pkl", "rb") as f:
+        statistics = pickle.load(f)[0]
+    missing = [name for name in CHECKS if name not in statistics]
+    if outdated or missing:
+        print(f"OUTDATED {store}: replicates for another {', '.join(outdated) or 'list of checks'}"
+              + (f", without {missing} (left out of the p-values)" if missing else "") + "; used anyway")
+    return copy, min(n, GOF_REPLICATES), bool(outdated or missing)
 
 
 def without_newer_checks(refit: Callable) -> Callable:
@@ -114,9 +132,10 @@ def plot_repetitions(model: PointProcess, dataset: PointProcessDataset, ax: plt.
         ax.plot(t, mean[repetition], color=color, lw=1.5, label=f"Repetition {repetition + 1}")
         ax.plot(t, expected[repetition], color=color, lw=1.2, ls="--")
     ax.set_ylim(bottom=0)
-    ax.set_title("Rate in three repetitions (right and left averaged)\ndata: mean ± s.e.m. over fish; dashed: model")
     ax.set_xlabel("Time in trial (s)")
     ax.set_ylabel("Rate (Hz)")
+    ax.fill_between([], [], color=INK, alpha=0.25, lw=0, label="Data, mean ± s.e.m. over fish")
+    ax.plot([], [], color=INK, lw=1.2, ls="--", label="Model")
     ax.legend(loc="upper right", fontsize=8, frameon=False)
 
 
@@ -127,11 +146,11 @@ def plot_aic(aic: pd.Series, ax: plt.Axes) -> None:
     ax.barh(y, gain, color=INK, height=0.4)
     for row, value in zip(y, gain):
         ax.text(value, row, f" {value:,.0f}", va="center", fontsize=9)
-    ax.set_yticks(y, gain.index)
+    ax.set_yticks([])
     ax.set(xlim=(min(0, gain.min()), 1.25 * gain.max()), ylim=(-0.5, len(gain) - 0.5))  # a bar level with each row
-    ax.set_title("AIC below the homogeneous rung")
-    ax.set_xlabel("ΔAIC")
-    ax.spines[["top", "right"]].set_visible(False)
+    ax.set_title("AIC gain", fontsize=11)
+    ax.set_xlabel("AIC below the homogeneous rung")
+    ax.spines[["top", "right", "left"]].set_visible(False)
 
 
 def main() -> None:
@@ -143,20 +162,29 @@ def main() -> None:
     config = get_model_config()[EXPERIMENT]
     dataset = make_loaders(args)(config["events"]).prepare_dataset(**config["dataset"])
     models = {role: fitted(config["models"][rung], args.models, dataset) for role, rung in RUNGS.items()}
+    scratch = Path(tempfile.mkdtemp())
 
     fig = plt.figure(figsize=(22, 4.2 * len(models)), layout="constrained")
     grid = fig.add_gridspec(len(models), 5, width_ratios=[1.3, 1, 1, 1, 0.8])
-    for row, (role, model) in enumerate(models.items()):
+    for row, (role, (model, _)) in enumerate(models.items()):
         folder = rung_folder(RUNGS[role], model)
         print(f"{role}: {folder} ({model.name})")
-        gof = model.parametric_gof_bootstrap(dataset, n_boot=GOF_REPLICATES, store=saved_replicates(args.models / folder / "gof_replicates", model, dataset))
+        store, n_boot, _ = replicate_copy(args.models / folder / "gof_replicates", model, dataset, scratch)
+        gof = model.parametric_gof_bootstrap(dataset, n_boot=n_boot, store=store)
         axes = [fig.add_subplot(grid[row, column]) for column in range(4)]
         plot_repetitions(model, dataset, axes[0])
         model.plot_panel_calibration(gof, axes[1])
         model.plot_panel_stream_counts(gof, axes[2])
         model.plot_panel_post_event_gaps(gof, axes[3])
-        axes[0].set_ylabel(f"{role}, rung {RUNGS[role]}\n\nRate (Hz)", fontsize=11)
-    plot_aic(pd.Series({role: model.aic for role, model in models.items()}), fig.add_subplot(grid[:, 4]))
+        axes[0].set_ylabel(f"{role}\n\nRate (Hz)", fontsize=11)
+        for column, ax in enumerate(axes):  # column titles, legends and x labels once
+            ax.set_title(COLUMNS[column] if row == 0 else "", fontsize=11)
+            if row and ax.get_legend():
+                ax.get_legend().remove()
+            if row < len(models) - 1:
+                ax.set_xlabel("")
+    shutil.rmtree(scratch)
+    plot_aic(pd.Series({role: model.aic for role, (model, _) in models.items()}), fig.add_subplot(grid[:, 4]))
     args.output.mkdir(parents=True, exist_ok=True)
     plt.rcParams["svg.fonttype"] = "none"
     for suffix in ("svg", "png"):
