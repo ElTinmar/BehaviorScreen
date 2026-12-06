@@ -18,7 +18,7 @@ from BehaviorScreen.preprocessing.plots.classic_heatmap import build_classic_mat
 from BehaviorScreen.preprocessing.plots.event_rates import EventKind
 from BehaviorScreen.preprocessing.plots.saccade_heatmap import classic_rows, saccade_kind
 
-VMAX = {"bout": 0.4, "saccade": 0.2}
+VMAX = {"bout": 0.3, "saccade": 0.15}
 BOUT_NAMES = {  # megabouts name: name in the figure
     "approach_swim": "Approach Swim",
     "slow1": "Slow 1",
