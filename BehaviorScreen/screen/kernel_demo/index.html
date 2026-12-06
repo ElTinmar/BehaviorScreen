@@ -132,6 +132,10 @@ function rateKernel(name) {
     const f = rateKernel(name.slice("Saturating ".length));
     return f && ((t, m, p, c) => f(t, p.tau_m * (1 - Math.exp(-m / p.tau_m)), p, c));
   }
+  if (name.startsWith("Piecewise λ")) return (t, m, p, c) => {  // B_k in time bin k, the last open
+    const e = c.bins.edges, k = e.findIndex((edge, i) => i > 0 && t < edge);
+    return p["B_" + (k < 1 ? e.length - 2 : k - 1)];
+  };
   return name.startsWith("PreyCapture(") ? preyCapture : RATE[name] || null;
 }
 

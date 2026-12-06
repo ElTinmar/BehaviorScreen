@@ -249,6 +249,25 @@ class RateKernelFactory:
         )
 
     @staticmethod
+    def piecewise_constant(edges: Tuple[float, ...]) -> RateKernel:
+        """lambda(t) = B_k in time bin k (edges: their starts, then the end of the last, open beyond it), the same in every trial."""
+        bins = {"edges": [float(e) for e in edges]}  # a dict: the kernel demo reads it
+
+        def _func(t: np.ndarray, trial: np.ndarray, params: List[float]) -> np.ndarray:
+            e = bins["edges"]
+            return sum(params[k] * ((t >= e[k]) & ((t < e[k + 1]) | (k == len(e) - 2))) for k in range(len(e) - 1)) + 0.0 * trial
+
+        return RateKernel(
+            name=f"Piecewise λ ({len(edges) - 1} bins)",
+            func=_func,
+            param_names=[f"B_{k}" for k in range(len(edges) - 1)],
+            initial_guesses=[0.5] * (len(edges) - 1),
+            bounds=[(0.001, 20.0)] * (len(edges) - 1),
+            latex_formula=r"$\lambda(t) = B_k,\ t \in [t_k, t_{k+1}),\ t_k = " + ", ".join(f"{e:.3g}" for e in edges) + r"\,\mathrm{s}$",
+            constants=tuple(edges),
+        )
+
+    @staticmethod
     def exponential_decay() -> RateKernel:
         """lambda(t) = A e^(-t/tau) + B: an onset transient over a tonic rate, the same in every trial."""
 

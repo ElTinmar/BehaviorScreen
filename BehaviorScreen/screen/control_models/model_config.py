@@ -309,7 +309,9 @@ def get_model_config() -> Dict[str, dict]:
                 two_class(refractory_renewal(prey("Peak_Baseline_Ripple"))),
                 poisson(decay()),
                 gamma(poisson(decay())),
-            ] + renewal_hour_rungs(lambda: prey("Peak_Baseline_Ripple")),
+            ] + renewal_hour_rungs(lambda: prey("Peak_Baseline_Ripple"))
+            # the time course in bins of 1, 1, 2, 4 and 8 sweeps, the same in every repetition: what the heatmaps show
+            + [poisson(RateKernelFactory.piecewise_constant(tuple(k / PREY_STIM_FREQ for k in (0, 1, 2, 4, 8, 16))))],
         ),
         "prey_capture_contra": experiment(
             dataset("JT", CONTRA, 24.0, stim=Stim.PREY_CAPTURE),
