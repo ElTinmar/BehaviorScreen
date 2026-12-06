@@ -42,14 +42,14 @@ FORMULAS = {  # each row's model, building on the one above, on one line (the ru
     "Homogeneous Poisson": r"$\lambda = B$",
     "Time bins": r"$\lambda(t) = B_k$",
     "Poisson harmonic": r"$\lambda_{stim}(t, m) = \left(A e^{-t/\tau} e^{\alpha_{peak} m} + B e^{\alpha_{baseline} m}\right)"
-                        r"\left(1 + d(m)\,\frac{\sin(\omega t + \phi_1) + \sin(2\omega t + \phi_2)}{2}\right)$"
+                        r"\left(1 + d(m)\,\left(\sin(\omega t + \phi_1) + \sin(2\omega t + \phi_2)\right)/2\right)$"
                         r"    (t: time in trial, m: repetition, d: the ripple's depth)",
     "Poisson, fish and trial gains": r"$\lambda = g_f\,h_{fm}\,\lambda_{stim}(t, m),\quad g_f \sim \Gamma(r, r),\ h_{fm} \sim \Gamma(a, a)$",
     "Renewal": r"$\lambda = \rho(\Delta t_b)\,\lambda_{stim}(t, m)\,\left(g_f h_{fm} + E(\Delta t_e)\right),\quad"
-               r"\rho = 1 - e^{-(\Delta t_b/\tau_r)^k},\ E = A_{burst}\,\frac{\Delta t_e}{t_p}\,e^{1 - \Delta t_e/t_p}$"
+               r"\rho = 1 - e^{-(\Delta t_b/\tau_r)^k},\ E = A_{burst}\,(\Delta t_e/t_p)\,e^{1 - \Delta t_e/t_p}$"
                r"    ($\Delta t_b$, $\Delta t_e$: time since the last bout, the last J-turn)",
 }
-FORMULA_PLACEHOLDER = r"$\lambda\,\frac{1}{2}$"  # one formula line's height, reserved in the layout (the formulas run past the panel)
+FORMULA_PLACEHOLDER = r"$\lambda_{stim}(t)\,e^{\alpha}$"  # one formula line's height, reserved in the layout (the formulas run past the panel)
 # one row each; 5: Peak_Baseline_Ripple, 13: it with fish and trial gains, 15: those gains on a renewal
 N_SHOWN = 2  # first and last repetition (a right and a left trial each)
 REPETITION_COLORS = plt.get_cmap("YlOrBr")  # light to dark: first to last repetition (blue is the other panels' data)
@@ -336,7 +336,7 @@ def main() -> None:
     scratch = Path(tempfile.mkdtemp())
 
     plt.rcParams.update(FONTS)
-    fig = plt.figure(figsize=(19, 3.1 * (len(models) + STIMULUS_HEIGHT)), layout="constrained")
+    fig = plt.figure(figsize=(19, 3.0 * (len(models) + STIMULUS_HEIGHT)), layout="constrained")
     grid = fig.add_gridspec(len(models) + 1, 5, width_ratios=[RATE_WIDTH, 1, 1, 1, 1], height_ratios=[STIMULUS_HEIGHT] + [1] * len(models))
     stimulus = [fig.add_subplot(grid[0, 0])]
     plot_stimulus(stimulus[0])
@@ -355,7 +355,7 @@ def main() -> None:
         plot_counts(gof, axes[2])
         plot_gaps(gof, axes[3])
         axes[0].set_ylabel(f"{role}\n\nIpsilateral J-turn rate (Hz)")
-        axes[0].set_title(FORMULA_PLACEHOLDER, loc="left", pad=4, fontsize=FONTS["font.size"], alpha=0)
+        axes[0].set_title(FORMULA_PLACEHOLDER, loc="left", pad=14, fontsize=FONTS["font.size"], alpha=0)
         axes[1].set(xlabel="Theoretical CDF (uniform)", ylabel="Empirical CDF")
         for column, ax in enumerate(axes):  # one style; column titles, legends and x labels once
             columns[column].append(ax)
@@ -369,14 +369,14 @@ def main() -> None:
     shutil.rmtree(scratch)
     aic = fig.add_subplot(grid[1:, 4])
     plot_aic(pd.Series({role: model.aic for role, (model, _) in models.items()}), aic)
-    fig.get_layout_engine().set(hspace=0)
+    fig.get_layout_engine().set(hspace=0, h_pad=0.01)
     fig.align_ylabels(fig.axes)
     fig.canvas.draw()  # laid out: the rate panels' width (fixed by their aspect) given to the stimulus rows, the layout frozen
     fig.set_layout_engine("none")
     spread_columns(columns, aic)
     rate_axes = columns[0]
     for ax, role in zip(rate_axes, models):  # laid out: the formulas may run past their panels
-        ax.set_title(FORMULAS[role], loc="left", pad=4, fontsize=FONTS["font.size"], alpha=1)
+        ax.set_title(FORMULAS[role], loc="left", pad=14, fontsize=FONTS["font.size"], alpha=1)
     rate = rate_axes[0].get_position()
     for ax in stimulus:
         ax.set_position([rate.x0, ax.get_position().y0, rate.width, ax.get_position().height])
