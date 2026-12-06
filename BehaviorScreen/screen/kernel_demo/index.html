@@ -396,11 +396,17 @@ function simulate(args) {
       const h = gain && gain.trial ? gammaDraw(u, v.r_trial, v.r_trial) : 1, x = gf * s * h, G = gain && gain.ceiling ? x * (1 + v.kappa) / (1 + v.kappa * x) : x;
       let lastEvent = -Infinity, lastOther = -Infinity, k = 0;
       const lastOn = {ipsi: -Infinity, contra: -Infinity};
+      // active state: quiet or active within the trial, a Markov chain switching at the edges of 0.25 s cells, E[s] = 1
+      const activeShare = gain && gain.active ? v.k_on / (v.k_on + v.k_off) : 0, cellSteps = Math.round(0.25 / dt);
+      const switchP = gain && gain.active ? 1 - Math.exp(-(v.k_on + v.k_off) * 0.25) : 0, norm = 1 - activeShare + activeShare * (gain && gain.active ? v.h_active : 1);
+      let active = gain && gain.active ? u() < activeShare : false;
       for (let i = 0; i < steps; i++) {
         while (k < bouts.length && bouts[k] <= i) lastOther = bouts[k++];
+        if (gain && gain.active && i > 0 && i % cellSteps === 0) active = u() < (active ? 1 - (1 - activeShare) * switchP : activeShare * switchP);
+        const sA = gain && gain.active ? (active ? v.h_active : 1) / norm : 1;
         const stim = I[m][i] + (C ? C[m][i] : 0), lastBout = Math.max(lastEvent, lastOther);
         const burst = E && lastEvent >= 0 ? E[i - lastEvent] * (relative ? stim : 1) : 0;
-        const rate = (rho && lastBout > -Infinity ? rho[Math.min(i - lastBout, steps - 1)] : 1) * (G * stim + burst);
+        const rate = (rho && lastBout > -Infinity ? rho[Math.min(i - lastBout, steps - 1)] : 1) * (G * sA * stim + burst);
         if (u() < rate * dt) {
           const isIpsi = !C || u() < sigmoid(Math.log(I[m][i] / C[m][i]) + side), key = isIpsi ? "ipsi" : "contra";
           if (lastEvent >= 0) addInterval("all", i - lastEvent);

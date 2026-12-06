@@ -29,7 +29,7 @@ side_terms gives, for every event that has a side, its log odds of the
 preferred side; SideFrailty shifts them per fish.
 """
 from dataclasses import replace
-from typing import List, Optional, Tuple
+from typing import List, Optional, Tuple, Union
 
 import numpy as np
 from scipy.special import expit, logit
@@ -356,8 +356,8 @@ class SidedRenewalProcess(PointProcess):
         fish, log_odds, is_ipsi = self.jax_side_terms(params, a)
         return -jnp.sum(jnp.where(fish < a["sides"]["num_fish"], jnp.logaddexp(0.0, jnp.where(is_ipsi, -log_odds, log_odds)), 0.0))
 
-    def jax_drive_likelihood_terms(self, params: jnp.ndarray, a: Arrays) -> Tuple[jnp.ndarray, ...]:
-        return (self._jax_side_log_likelihood(params, a), *self.ground.jax_drive_terms(params, a["ground"]))
+    def jax_drive_likelihood_terms(self, params: jnp.ndarray, a: Arrays, cells: bool = False) -> Tuple[jnp.ndarray, ...]:
+        return (self._jax_side_log_likelihood(params, a), *self.ground.jax_drive_terms(params, a["ground"], cells))
 
     def jax_nll(self, params: jnp.ndarray, a: Arrays) -> jnp.ndarray:
         return self.ground.jax_nll(params, a["ground"]) - self._jax_side_log_likelihood(params, a)
@@ -382,8 +382,15 @@ class SidedRenewalProcess(PointProcess):
         constant, *terms = self.ground.drive_likelihood_terms(dataset, params)
         return (constant + self._side_log_likelihood(dataset, params), *terms)
 
+    def cell_drive_likelihood_terms(self, dataset: PointProcessDataset, params: List[float]) -> Tuple[float, np.ndarray, ...]:
+        constant, *terms = self.ground.cell_drive_likelihood_terms(dataset, params)
+        return (constant + self._side_log_likelihood(dataset, params), *terms)
+
     def interval_drive_terms(self, dataset: PointProcessDataset) -> Tuple[np.ndarray, ...]:
         return self.ground.interval_drive_terms(dataset)
+
+    def interval_cell_drive_terms(self, dataset: PointProcessDataset) -> Tuple[np.ndarray, ...]:
+        return self.ground.interval_cell_drive_terms(dataset)
 
     def ipsi_probability(self, t: np.ndarray, trial: np.ndarray) -> np.ndarray:
         return self.sides.ipsi_probability(t, trial)
@@ -407,7 +414,7 @@ class SidedRenewalProcess(PointProcess):
         return True
 
     def simulate_stream(
-        self, dataset: PointProcessDataset, t_idx: int, gain: float, rng: np.random.Generator,
+        self, dataset: PointProcessDataset, t_idx: int, gain: Union[float, np.ndarray], rng: np.random.Generator,
         others: Optional[np.ndarray] = None, side_shift: float = 0.0,
     ) -> Tuple[np.ndarray, dict]:
         """Bouts of either side given the stream's other bouts, then each one's side; side_shift is added to the log odds of ipsi."""

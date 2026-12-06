@@ -14,6 +14,13 @@ from .kernel_shapes import peak_normalized_pulse
 from .lag_kernel import LagKernel
 from .poisson_process import RateKernel
 
+ACTIVE_CELL_S = 0.25  # a within-trial state's step (frailty.ActiveState): it switches at the edges of these cells
+
+
+def active_cells(duration_s: float) -> int:
+    """Cells of ACTIVE_CELL_S in a trial (the last one possibly shorter)."""
+    return int(np.ceil(duration_s / ACTIVE_CELL_S - 1e-9))
+
 
 @dataclass(frozen=True)
 class RenewalKernel(LagKernel):
@@ -515,10 +522,10 @@ class RenewalProcess(PointProcess):
         rho[prior] = self.renewal_kernel.evaluate(ages[prior], params_renewal)
         return rho
 
-    def _exposures(self, dataset: PointProcessDataset, grid: Dict[str, np.ndarray], params: List[float], key: str, n: int) -> Tuple[np.ndarray, np.ndarray]:
+    def _exposures(self, dataset: PointProcessDataset, grid: Dict[str, np.ndarray], params: List[float], groups: np.ndarray, n: int) -> Tuple[np.ndarray, np.ndarray]:
         """
-        Integrals of the driven and the burst intensity per value 0..n-1 of grid[key]
-        (stream or interval). The grid is processed in chunks that stay in the CPU cache.
+        Integrals of the driven and the burst intensity per group 0..n-1 of the grid's points (their stream, interval or
+        cell). The grid is processed in chunks that stay in the CPU cache.
         """
         params_base, params_renewal, params_excitation = self._split(params)
         lattice = self.renewal_kernel.evaluate(np.arange(grid["n_lattice"]) * self.integration_dt, params_renewal)
@@ -535,7 +542,7 @@ class RenewalProcess(PointProcess):
             rho = lattice[grid["lattice_step"][a:b]]
             lo, hi = np.searchsorted(off, [a, b])
             rho[off[lo:hi] - a] = off_rho[lo:hi]
-            weight, group = grid["weights"][a:b] * rho, grid[key][a:b]
+            weight, group = grid["weights"][a:b] * rho, groups[a:b]
             drive = weight * interpolate(table, grid["table_index"][a:b], grid["table_fraction"][a:b])
             drive_exposure += np.bincount(group, weights=drive, minlength=n)
             if self.excitation is not None:
@@ -558,23 +565,56 @@ class RenewalProcess(PointProcess):
         At every event (by stream, in order) the driven and the burst rate, its
         stream (fish * num_trials + trial), and per stream (fish x trial) the integrals of both.
         """
-        grid = dataset.cached(
-            ("renewal_grid", self.integration_dt, self.excitation is not None), lambda: self._dataset_grid(dataset)
-        )
+        grid = self._grid(dataset)
         shape = (dataset.num_fish, dataset.num_trials)
-        drive_exposure, burst_exposure = self._exposures(dataset, grid, params, "stream", shape[0] * shape[1])
+        drive_exposure, burst_exposure = self._exposures(dataset, grid, params, grid["stream"], shape[0] * shape[1])
         return (*self._event_rates(grid, params), grid["event_stream"], drive_exposure.reshape(shape), burst_exposure.reshape(shape))
 
-    def interval_drive_terms(self, dataset: PointProcessDataset) -> Tuple[np.ndarray, ...]:
+    def _grid(self, dataset: PointProcessDataset) -> Dict[str, np.ndarray]:
+        return dataset.cached(("renewal_grid", self.integration_dt, self.excitation is not None), lambda: self._dataset_grid(dataset))
+
+    def _cells(self, dataset: PointProcessDataset, times: np.ndarray, stream: np.ndarray) -> np.ndarray:
+        """stream * active_cells + the cell of each time."""
+        n_cells = active_cells(dataset.duration_s)
+        return stream.astype(np.int64) * n_cells + np.clip((times / ACTIVE_CELL_S).astype(np.int64), 0, n_cells - 1)
+
+    def _point_times(self, dataset: PointProcessDataset, grid: Dict[str, np.ndarray]) -> np.ndarray:
+        """Time in trial of every grid point (from its place in the rate table)."""
+        return (grid["table_index"] % self._table_columns(dataset) + grid["table_fraction"]) * self._table_dt
+
+    def cell_drive_likelihood_terms(self, dataset: PointProcessDataset, params: List[float]) -> Tuple[float, np.ndarray, ...]:
+        """
+        drive_likelihood_terms with the driven exposure per stream and cell (streams x active_cells) and each event's
+        cell (stream * active_cells + cell) in place of its stream.
+        """
+        grid = self._grid(dataset)
+        n_streams, n_cells = dataset.num_fish * dataset.num_trials, active_cells(dataset.duration_s)
+        drive, burst = self._exposures(dataset, grid, params, self._cells(dataset, self._point_times(dataset, grid), grid["stream"]), n_streams * n_cells)
+        event_cell = self._cells(dataset, grid["event_times"], grid["event_stream"])
+        return 0.0, *self._event_rates(grid, params), event_cell, drive.reshape(n_streams, n_cells), burst.reshape(n_streams, n_cells).sum(axis=1).reshape(dataset.num_fish, -1)
+
+    def interval_cell_drive_terms(self, dataset: PointProcessDataset) -> Tuple[np.ndarray, ...]:
+        """
+        interval_drive_terms, then the pieces of every interval in each cell it crosses (intervals in order, each one's
+        cells in order): their interval, their cell (in the trial) and their driven exposure.
+        """
+        grid = self._dataset_grid(dataset)
+        n_cells = active_cells(dataset.duration_s)
+        keys = grid["interval"].astype(np.int64) * n_cells + self._cells(dataset, self._point_times(dataset, grid), np.zeros(len(grid["interval"]), dtype=int))
+        pieces, group = np.unique(keys, return_inverse=True)
+        drive, _ = self._exposures(dataset, grid, self.params_, group, len(pieces))
+        return (*self.interval_drive_terms(dataset, grid), pieces // n_cells, pieces % n_cells, drive)
+
+    def interval_drive_terms(self, dataset: PointProcessDataset, grid: Optional[Dict[str, np.ndarray]] = None) -> Tuple[np.ndarray, ...]:
         """
         At the fitted parameters, every interval between a stream's events (streams in
         order, each one's last interval censored at the trial end): driven and burst
         exposure, stream, whether censored, and the driven and burst rate of the event ending it (0 if censored).
         """
         self._require_fitted()
-        grid = self._dataset_grid(dataset)
+        grid = self._dataset_grid(dataset) if grid is None else grid
         stream = grid["interval_stream"]
-        drive, burst = self._exposures(dataset, grid, self.params_, "interval", len(stream))
+        drive, burst = self._exposures(dataset, grid, self.params_, grid["interval"], len(stream))
         censored = np.append(stream[1:] != stream[:-1], True)
         drive_rates, burst_rates = np.zeros(len(stream)), np.zeros(len(stream))
         drive_rates[~censored], burst_rates[~censored] = self._event_rates(grid, self.params_)
@@ -607,11 +647,18 @@ class RenewalProcess(PointProcess):
             "off_lattice": (off, n_points), "off_ages": (off, 1.0), "event_times": (events, 0.0), "event_lags": (events, np.nan),
             "event_event_lags": (events, np.nan), "event_trials": (events, 0.0), "event_stream": (events, dataset.num_fish * dataset.num_trials),
         }
+        n_cells, beyond_cells = active_cells(dataset.duration_s), dataset.num_fish * dataset.num_trials * active_cells(dataset.duration_s)
+        grid["cell"] = self._cells(dataset, self._point_times(dataset, grid), grid["stream"]).astype(np.int32)
+        grid["event_cell"] = self._cells(dataset, grid["event_times"], grid["event_stream"]).astype(np.int32)
+        fills.update(cell=(points, beyond_cells), event_cell=(events, beyond_cells))  # padding: past the last cell, dropped
         arrays = {key: jnp.asarray(pad(lattice_step if key == "lattice_step" else grid[key], *fills[key])) for key in grid if key in fills}
-        return Arrays(arrays, dict(n_lattice=n_lattice, columns=columns, num_fish=dataset.num_fish, num_trials=dataset.num_trials))
+        return Arrays(arrays, dict(n_lattice=n_lattice, columns=columns, num_fish=dataset.num_fish, num_trials=dataset.num_trials, n_cells=n_cells))
 
-    def jax_drive_terms(self, params: jnp.ndarray, a: Arrays) -> Tuple[jnp.ndarray, ...]:
-        """_drive_terms in JAX: driven and burst rate at every event, its stream, and their exposures per stream (fish x trial)."""
+    def jax_drive_terms(self, params: jnp.ndarray, a: Arrays, cells: bool = False) -> Tuple[jnp.ndarray, ...]:
+        """
+        _drive_terms in JAX: driven and burst rate at every event, its stream, and their exposures per stream (fish x
+        trial); with cells, cell_drive_likelihood_terms' (without its constant).
+        """
         params_base, params_renewal, params_excitation = self._split(params)
         interpolate = lambda values, index, fraction: values[index] + fraction * (values[index + 1] - values[index])
         known = lambda lags: jnp.where(jnp.isnan(lags), 1.0, lags)  # a finite stand-in where there is no previous bout or event
@@ -622,17 +669,19 @@ class RenewalProcess(PointProcess):
         n_streams = a["num_fish"] * a["num_trials"]
         excitation = None if self.excitation is None else jnp.append(self.excitation.evaluate(t, params_excitation), jnp.zeros(2))
 
+        n_drive, drive_key = (n_streams * a["n_cells"], "cell") if cells else (n_streams, "stream")
+
         def exposures(totals: Tuple[jnp.ndarray, jnp.ndarray], chunk: Dict[str, jnp.ndarray]) -> Tuple[Tuple[jnp.ndarray, jnp.ndarray], None]:
             drive = chunk["weight"] * interpolate(table, chunk["table_index"], chunk["table_fraction"])
             if excitation is None:
-                return (totals[0] + segment_sum(drive, chunk["stream"], n_streams), totals[1]), None
+                return (totals[0] + segment_sum(drive, chunk[drive_key], n_drive), totals[1]), None
             burst = (drive if self._relative else chunk["weight"]) * interpolate(excitation, chunk["excitation_index"], chunk["excitation_fraction"])
-            return (totals[0] + segment_sum(drive, chunk["stream"], n_streams), totals[1] + segment_sum(burst, chunk["stream"], n_streams)), None
+            return (totals[0] + segment_sum(drive, chunk[drive_key], n_drive), totals[1] + segment_sum(burst, chunk["stream"], n_streams)), None
 
-        keys = ["stream", "table_index", "table_fraction"] + ([] if excitation is None else ["excitation_index", "excitation_fraction"])
+        keys = ["stream", "table_index", "table_fraction"] + ([] if excitation is None else ["excitation_index", "excitation_fraction"]) + (["cell"] if cells else [])
         chunks = {k: x.reshape(-1, self._JAX_CHUNK) for k, x in [("weight", a["weights"] * rho)] + [(k, a[k]) for k in keys]}
         # checkpointed: the gradient recomputes a chunk's intermediates instead of keeping those of the whole grid
-        (drive_exposure, burst_exposure), _ = jax.lax.scan(jax.checkpoint(exposures), (jnp.zeros(n_streams), jnp.zeros(n_streams)), chunks)
+        (drive_exposure, burst_exposure), _ = jax.lax.scan(jax.checkpoint(exposures), (jnp.zeros(n_drive), jnp.zeros(n_streams)), chunks)
         lags = a["event_lags"]
         rho_events = jnp.where(jnp.isnan(lags), 1.0, self.renewal_kernel.evaluate(known(lags), params_renewal))
         drive_rates = rho_events * self.kernel.evaluate(a["event_times"], a["event_trials"], params_base)
@@ -643,11 +692,13 @@ class RenewalProcess(PointProcess):
             at_events = jnp.where(jnp.isnan(event_lags), 0.0, self.excitation.evaluate(known(event_lags), params_excitation))
             burst_rates = (drive_rates if self._relative else rho_events) * at_events
         shape = (a["num_fish"], a["num_trials"])
+        if cells:
+            return drive_rates, burst_rates, a["event_cell"], drive_exposure.reshape(n_streams, -1), burst_exposure.reshape(shape)
         return drive_rates, burst_rates, a["event_stream"], drive_exposure.reshape(shape), burst_exposure.reshape(shape)
 
-    def jax_drive_likelihood_terms(self, params: jnp.ndarray, a: Arrays) -> Tuple[jnp.ndarray, ...]:
-        """drive_likelihood_terms in JAX."""
-        return (0.0, *self.jax_drive_terms(params, a))
+    def jax_drive_likelihood_terms(self, params: jnp.ndarray, a: Arrays, cells: bool = False) -> Tuple[jnp.ndarray, ...]:
+        """drive_likelihood_terms in JAX (with cells, cell_drive_likelihood_terms)."""
+        return (0.0, *self.jax_drive_terms(params, a, cells))
 
     def jax_nll(self, params: jnp.ndarray, a: Arrays) -> jnp.ndarray:
         drive_rates, burst_rates, stream, drive_exposure, burst_exposure = self.jax_drive_terms(params, a)
@@ -767,20 +818,22 @@ class RenewalProcess(PointProcess):
         return True
 
     def simulate_stream(
-        self, dataset: PointProcessDataset, t_idx: int, gain: float, rng: np.random.Generator,
+        self, dataset: PointProcessDataset, t_idx: int, gain: Union[float, np.ndarray], rng: np.random.Generator,
         others: Optional[np.ndarray] = None,
     ) -> np.ndarray:
         """
         Thinning of renewal * (gain * kernel + excitation), the last bout being the
         last simulated event or the last of `others` (the stream's observed bouts
         that are not events), whichever is later; the last event, the last simulated one.
+        gain: one number, or one per cell of ACTIVE_CELL_S (a within-trial state's path).
         """
+        gain_at = (lambda t: gain) if np.ndim(gain) == 0 else (lambda t: gain[np.clip((t / ACTIVE_CELL_S).astype(int), 0, len(gain) - 1)])
         others = np.empty(0) if others is None else np.sort(others)
         params_base, params_renewal, params_excitation = self._split(self.params_)
         lags = np.arange(0.0, dataset.duration_s + self.integration_dt, self.integration_dt)
         upper = (
             max(1.0, float(np.max(self.renewal_kernel.evaluate(lags, params_renewal))))
-            * (gain * self._intensity_upper_bound(dataset, t_idx)
+            * (np.max(gain) * self._intensity_upper_bound(dataset, t_idx)
                + float(np.max(self._excitation(lags, params_excitation)))
                * (self._intensity_upper_bound(dataset, t_idx) if self._relative else self._THINNING_SAFETY_MARGIN))
         )
@@ -790,7 +843,7 @@ class RenewalProcess(PointProcess):
             last_other = np.where(k > 0, others[np.maximum(k - 1, 0)] if len(others) else -np.inf, -np.inf)
             last_bout = np.maximum(events[-1] if events else -np.inf, last_other)
             stim = self.kernel.evaluate(t, np.full(len(t), t_idx), params_base)
-            rate = gain * stim
+            rate = gain_at(t) * stim
             if events:
                 rate = rate + (stim if self._relative else 1.0) * self._excitation(t - events[-1], params_excitation)
             prior = np.isfinite(last_bout)

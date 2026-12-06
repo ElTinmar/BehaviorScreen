@@ -410,3 +410,55 @@ def log_nested_engaged_marginal(
         sd = jnp.clip(jnp.sqrt((p * (v - mode[:, None]) ** 2).sum(axis=1)), 1e-3, 3.0)
     _, terms = node_terms(mode, sd, log_coef, log_total, S, prior, a, engagement)
     return jax.scipy.special.logsumexp(terms, axis=1) + jnp.log(sd) + 0.5 * jnp.log(2 * jnp.pi)
+
+
+def active_terms(h: jnp.ndarray, k_on: jnp.ndarray, k_off: jnp.ndarray, cell_s: float) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+    """active_state.ActiveState's log levels, log initial distribution and log transition matrix."""
+    active = k_on / (k_on + k_off)
+    log_levels = jnp.log(jnp.stack([jnp.ones_like(h), h])) - jnp.log(1 - active + active * h)
+    switch = 1 - jnp.exp(-(k_on + k_off) * cell_s)
+    on, off = active * switch, (1 - active) * switch
+    log_t = jnp.log(jnp.stack([jnp.stack([1 - on, on]), jnp.stack([off, 1 - off])]))
+    return log_levels, jnp.log(jnp.stack([1 - active, active])), log_t
+
+
+def log_active_marginal(
+    drive_rates: jnp.ndarray, burst_rates: jnp.ndarray, event_cell: jnp.ndarray, D: jnp.ndarray, n_trials: int, shape: jnp.ndarray,
+    rate: jnp.ndarray, state: Tuple[jnp.ndarray, ...], cell_s: float, nodes: jnp.ndarray, log_weights: jnp.ndarray, recentrings: int = 2,
+) -> jnp.ndarray:
+    """
+    active_state.log_active_marginal (state: h, k_on, k_off): log per fish, started from g's mode without the state.
+    Phantom events (padding) have a cell past the last, so the sums per cell drop them.
+    """
+    n_streams, n_cells = D.shape
+    n_fish = n_streams // n_trials
+    fish = jnp.minimum(event_cell // (n_cells * n_trials), n_fish)  # phantom events: fish n_fish, dropped per fish
+    exposure = D.sum(axis=1).reshape(n_fish, n_trials).sum(axis=1)
+    mode, curvature = (jax.lax.stop_gradient(y) for y in _log_gain_posterior_mode(
+        *(jax.lax.stop_gradient(y) for y in (drive_rates, burst_rates)), fish, *(jax.lax.stop_gradient(y) for y in (exposure, shape, rate))))
+    sd = 1 / jnp.sqrt(curvature)
+
+    def node_terms(mode: jnp.ndarray, sd: jnp.ndarray, d, b, D, shape, rate, state) -> Tuple[jnp.ndarray, jnp.ndarray]:
+        log_levels, log_initial, log_t = active_terms(*state, cell_s)
+        v = mode[:, None] + sd[:, None] * nodes
+        gs = jnp.exp(v[:, :, None] + log_levels)  # fish x nodes x state
+        logs = jnp.log(jnp.maximum(d[:, None, None] * gs[jnp.minimum(fish, n_fish - 1)] + b[:, None, None], 1e-300))
+        log_e = segment_sum(logs, event_cell, n_streams * n_cells).reshape(n_streams, n_cells, len(nodes), 2)
+        log_e = log_e - D[:, :, None, None] * jnp.repeat(gs, n_trials, axis=0)[:, None]
+
+        def step(alpha: jnp.ndarray, emission: jnp.ndarray) -> Tuple[jnp.ndarray, None]:
+            return jax.scipy.special.logsumexp(alpha[..., :, None] + log_t, axis=-2) + emission, None
+
+        alpha, _ = jax.lax.scan(step, log_initial + log_e[:, 0], jnp.moveaxis(log_e[:, 1:], 1, 0))
+        log_lik = jax.scipy.special.logsumexp(alpha, axis=-1).reshape(n_fish, n_trials, -1).sum(axis=1)
+        log_prior = shape * jnp.log(rate) - gammaln(shape) + shape * v - rate * jnp.exp(v)
+        return v, log_weights + nodes**2 / 2 + log_prior + log_lik
+
+    frozen = tuple(jax.lax.stop_gradient(x) for x in (drive_rates, burst_rates, D, shape, rate)) + (tuple(jax.lax.stop_gradient(x) for x in state),)
+    for _ in range(recentrings):
+        v, terms = node_terms(mode, sd, *frozen)
+        p = jnp.exp(terms - jax.scipy.special.logsumexp(terms, axis=1, keepdims=True))
+        mode = (p * v).sum(axis=1)
+        sd = jnp.clip(jnp.sqrt((p * (v - mode[:, None]) ** 2).sum(axis=1)), 1e-3, 3.0)
+    _, terms = node_terms(mode, sd, drive_rates, burst_rates, D, shape, rate, state)
+    return jax.scipy.special.logsumexp(terms, axis=1) + jnp.log(sd) + 0.5 * jnp.log(2 * jnp.pi)
