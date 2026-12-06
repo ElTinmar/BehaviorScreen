@@ -37,17 +37,18 @@ from BehaviorScreen.screen.control_models.tasks import load_fit_records, reuse_s
 
 EXPERIMENT = "prey_capture_ipsi"
 RUNGS = {"Homogeneous Poisson": 0, "Best Poisson": 5, "Poisson, fish and trial gains": 13, "Renewal": 15}
-FORMULAS = {  # each row's model, building on the one above (the rungs' full formulas: their latex_formula)
-    "Homogeneous Poisson": r"$\lambda = B$",
-    "Best Poisson": r"$\lambda = \lambda_{stim}(t, m) = \left(A e^{-t/\tau} e^{\alpha_{peak} m} + B e^{\alpha_{baseline} m}\right)"
-                    r"\left(1 + d(m)\,\frac{\sin(\omega t + \phi_1) + \sin(2\omega t + \phi_2)}{2}\right)$"
-                    r"  (t: time in trial, m: repetition, d: the ripple's depth)",
-    "Poisson, fish and trial gains": r"$\lambda = g_f\,h_{fm}\,\lambda_{stim}(t, m),\quad g_f \sim \Gamma(r, r),\ h_{fm} \sim \Gamma(a, a)$",
-    "Renewal": r"$\lambda = \rho(\Delta t_b)\,\lambda_{stim}(t, m)\,\left(g_f h_{fm} + E(\Delta t_e)\right),\quad"
-               r"\rho = 1 - e^{-(\Delta t_b/\tau_r)^k},\ E = A_{burst}\,\frac{\Delta t_e}{t_p}\,e^{1 - \Delta t_e/t_p}$"
-               r"  ($\Delta t_b$, $\Delta t_e$: time since the last bout, the last J-turn)",
+FORMULAS = {  # each row's model, building on the one above (the rungs' full formulas: their latex_formula), and its symbols
+    "Homogeneous Poisson": (r"$\lambda = B$", ""),
+    "Best Poisson": (r"$\lambda = \lambda_{stim}(t, m) = \left(A e^{-t/\tau} e^{\alpha_{peak} m} + B e^{\alpha_{baseline} m}\right)"
+                     r"\left(1 + d(m)\,\frac{\sin(\omega t + \phi_1) + \sin(2\omega t + \phi_2)}{2}\right)$",
+                     "t: time in trial, m: repetition, d: the ripple's depth"),
+    "Poisson, fish and trial gains": (r"$\lambda = g_f\,h_{fm}\,\lambda_{stim}(t, m),\quad g_f \sim \Gamma(r, r),\ h_{fm} \sim \Gamma(a, a)$", ""),
+    "Renewal": (r"$\lambda = \rho(\Delta t_b)\,\lambda_{stim}(t, m)\,\left(g_f h_{fm} + E(\Delta t_e)\right),\quad"
+                r"\rho = 1 - e^{-(\Delta t_b/\tau_r)^k},\ E = A_{burst}\,\frac{\Delta t_e}{t_p}\,e^{1 - \Delta t_e/t_p}$",
+                r"$\Delta t_b$, $\Delta t_e$: time since the last bout, the last J-turn"),
 }
 # one row each; 5: Peak_Baseline_Ripple, 13: it with fish and trial gains, 15: those gains on a renewal
+FORMULA_SIZE, NOTE_SIZE = 13, 10  # a row's formula, and the line under it naming its symbols
 N_SHOWN = 2  # first and last repetition (a right and a left trial each)
 REPETITION_COLORS = plt.get_cmap("YlOrBr")  # light to dark: first to last repetition (blue is the other panels' data)
 TIME_SHOWN_S = 10.0  # the rate panels' time axis: the start of the trial
@@ -279,7 +280,7 @@ def main() -> None:
     models = {role: fitted(config["models"][rung], args.models, dataset) for role, rung in RUNGS.items()}
     scratch = Path(tempfile.mkdtemp())
 
-    fig = plt.figure(figsize=(24, 3.6 * (len(models) + STIMULUS_HEIGHT)), layout="constrained")
+    fig = plt.figure(figsize=(24, 3.8 * (len(models) + STIMULUS_HEIGHT)), layout="constrained")
     grid = fig.add_gridspec(len(models) + 1, 5, width_ratios=[RATE_WIDTH, 1, 1, 1, 1], height_ratios=[STIMULUS_HEIGHT] + [1] * len(models))
     stimulus = [fig.add_subplot(grid[0, 0])]
     plot_stimulus(stimulus[0])
@@ -299,7 +300,10 @@ def main() -> None:
         plot_counts(gof, axes[2])
         model.plot_panel_post_event_gaps(gof, axes[3])
         axes[0].set_ylabel(f"{role}\n\nIpsilateral J-turn rate (Hz)", fontsize=11)
-        axes[0].set_title(FORMULAS[role], loc="left", fontsize=10, pad=10)
+        formula, note = FORMULAS[role]
+        above = dict(xycoords="axes fraction", textcoords="offset points", va="bottom")  # not titles: the three of an axes share one pad
+        axes[0].annotate(note, (0, 1), xytext=(0, 6), fontsize=NOTE_SIZE, **above)
+        axes[0].annotate(formula, (0, 1), xytext=(0, 6 + 1.8 * NOTE_SIZE * bool(note)), fontsize=FORMULA_SIZE, **above)
         axes[1].set(xlabel="Model CDF (uniform)", ylabel="Empirical CDF")
         axes[3].set(xlabel="Inter-event interval (s)", ylabel="Fraction of intervals per decade")
         for column, ax in enumerate(axes):  # one style; column titles, legends and x labels once
