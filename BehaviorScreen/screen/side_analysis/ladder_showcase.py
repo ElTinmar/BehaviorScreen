@@ -1,8 +1,8 @@
 """
-Showcase of four rungs of the prey capture ladder (ipsilateral J-turns): the homogeneous Poisson rung, the best Poisson
-rung (stimulus-locked rate, no gains), it with fish and trial gains, and the renewal rung with those gains (RUNGS). One
-row per rung: its rate in the first and last repetitions against the data, time rescaling, events per trial and gap after an event;
-on the right, their AICs.
+Showcase of five rungs of the prey capture ladder (ipsilateral J-turns): the homogeneous Poisson rung, its rate in the
+heatmaps' time bins (rung 21), the harmonic Poisson rung (stimulus-locked rate, no gains), it with fish and trial gains, and
+the renewal rung with those gains (RUNGS). One row per rung: its rate in the first and last repetitions against the
+data, time rescaling, events per trial and gap after an event; on the right, their AICs.
 
     python -m BehaviorScreen.screen.side_analysis.ladder_showcase -d <data root> <models folder> <output folder>
 
@@ -23,7 +23,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from matplotlib.lines import Line2D
-from matplotlib.transforms import blended_transform_factory
+from matplotlib.ticker import MaxNLocator
+from matplotlib.transforms import blended_transform_factory, offset_copy
 from scipy.optimize import OptimizeResult
 
 from BehaviorScreen.point_process.dataset import PointProcessDataset
@@ -36,22 +37,24 @@ from BehaviorScreen.screen.control_models.run_analysis import add_data_arguments
 from BehaviorScreen.screen.control_models.tasks import load_fit_records, reuse_saved_fit, rung_folder
 
 EXPERIMENT = "prey_capture_ipsi"
-RUNGS = {"Homogeneous Poisson": 0, "Best Poisson": 5, "Poisson, fish and trial gains": 13, "Renewal": 15}
-FORMULAS = {  # each row's model, building on the one above (the rungs' full formulas: their latex_formula), and its symbols
-    "Homogeneous Poisson": (r"$\lambda = B$", ""),
-    "Best Poisson": (r"$\lambda = \lambda_{stim}(t, m) = \left(A e^{-t/\tau} e^{\alpha_{peak} m} + B e^{\alpha_{baseline} m}\right)"
-                     r"\left(1 + d(m)\,\frac{\sin(\omega t + \phi_1) + \sin(2\omega t + \phi_2)}{2}\right)$",
-                     "t: time in trial, m: repetition, d: the ripple's depth"),
-    "Poisson, fish and trial gains": (r"$\lambda = g_f\,h_{fm}\,\lambda_{stim}(t, m),\quad g_f \sim \Gamma(r, r),\ h_{fm} \sim \Gamma(a, a)$", ""),
-    "Renewal": (r"$\lambda = \rho(\Delta t_b)\,\lambda_{stim}(t, m)\,\left(g_f h_{fm} + E(\Delta t_e)\right),\quad"
-                r"\rho = 1 - e^{-(\Delta t_b/\tau_r)^k},\ E = A_{burst}\,\frac{\Delta t_e}{t_p}\,e^{1 - \Delta t_e/t_p}$",
-                r"$\Delta t_b$, $\Delta t_e$: time since the last bout, the last J-turn"),
+RUNGS = {"Homogeneous Poisson": 0, "Time bins": 21, "Poisson harmonic": 5, "Poisson, fish and trial gains": 13, "Renewal": 15}
+FORMULAS = {  # each row's model, building on the one above, on one line (the rungs' full formulas: their latex_formula)
+    "Homogeneous Poisson": r"$\lambda = B$",
+    "Time bins": r"$\lambda(t) = B_k$",
+    "Poisson harmonic": r"$\lambda_{stim}(t, m) = \left(A e^{-t/\tau} e^{\alpha_{peak} m} + B e^{\alpha_{baseline} m}\right)"
+                        r"\left(1 + d(m)\,\frac{\sin(\omega t + \phi_1) + \sin(2\omega t + \phi_2)}{2}\right)$"
+                        r"    (t: time in trial, m: repetition, d: the ripple's depth)",
+    "Poisson, fish and trial gains": r"$\lambda = g_f\,h_{fm}\,\lambda_{stim}(t, m),\quad g_f \sim \Gamma(r, r),\ h_{fm} \sim \Gamma(a, a)$",
+    "Renewal": r"$\lambda = \rho(\Delta t_b)\,\lambda_{stim}(t, m)\,\left(g_f h_{fm} + E(\Delta t_e)\right),\quad"
+               r"\rho = 1 - e^{-(\Delta t_b/\tau_r)^k},\ E = A_{burst}\,\frac{\Delta t_e}{t_p}\,e^{1 - \Delta t_e/t_p}$"
+               r"    ($\Delta t_b$, $\Delta t_e$: time since the last bout, the last J-turn)",
 }
+FORMULA_PLACEHOLDER = r"$\lambda\,\frac{1}{2}$"  # one formula line's height, reserved in the layout (the formulas run past the panel)
 # one row each; 5: Peak_Baseline_Ripple, 13: it with fish and trial gains, 15: those gains on a renewal
-FORMULA_SIZE, NOTE_SIZE = 13, 10  # a row's formula, and the line under it naming its symbols
 N_SHOWN = 2  # first and last repetition (a right and a left trial each)
 REPETITION_COLORS = plt.get_cmap("YlOrBr")  # light to dark: first to last repetition (blue is the other panels' data)
 TIME_SHOWN_S = 10.0  # the rate panels' time axis: the start of the trial
+RATE_MAX = 0.6  # the rate panels' y axis top (Hz), the same for every rung
 REBIN = 2  # dataset bins per bin of the trial rates (0.05 s -> 0.1 s)
 GOF_REPLICATES = 100  # as the fit run's dashboards
 PREY_ARC_DEG = (20, 90)  # the prey's sweep, from and to (PREY_STIM_FREQ: its speed over twice its span)
@@ -61,6 +64,10 @@ OUTWARD, BACK = "#7b4fb3", "#1baf7a"  # the prey's direction there (not blue: th
 STIMULUS_HEIGHT = 0.35  # the stimulus row's height, in rung rows
 RATE_WIDTH = 2.6  # the rate panels' width, in heights (the other panels are square)
 COLUMNS = ["", "Time rescaling (KS plot)", "Events per trial", "Inter-event intervals"]
+FONTS = {"font.size": 15, "axes.titlesize": 15, "axes.labelsize": 15, "xtick.labelsize": 13, "ytick.labelsize": 13, "legend.fontsize": 13}
+SHORT_LABELS = {"Simultaneous 95% envelope": "95% envelope"}  # legends that must fit the strip above the first row
+TITLE_PAD = 16  # points between the column titles and their panels
+MAX_TICKS = 4  # per linear axis, so the larger tick labels do not crowd
 
 
 def fitted(model: PointProcess, model_dir: Path, dataset: PointProcessDataset) -> Tuple[PointProcess, bool]:
@@ -150,25 +157,29 @@ def plot_repetitions(model: PointProcess, dataset: PointProcessDataset, ax: plt.
     t, observed, expected = t[within], observed[:, within], expected[:, within]
     shown = np.linspace(0, len(observed) - 1, N_SHOWN).round().astype(int)
     for color, repetition in zip(REPETITION_COLORS(np.linspace(0.45, 0.95, N_SHOWN)), shown):
-        ax.plot(t, observed[repetition], color=color, lw=1.2, label=f"Repetition {repetition + 1}")
+        ax.plot(t, observed[repetition], color=color, lw=1.2, label=f"Trial {repetition + 1}")
         ax.plot(t, expected[repetition], color=color, lw=1.5, ls="--")
-    ax.set(xlim=(0, TIME_SHOWN_S), ylim=(0, None))
+    ax.set(xlim=(0, TIME_SHOWN_S), ylim=(0, RATE_MAX))
     ax.set_xlabel("Time in trial (s)")
-    ax.plot([], [], color=INK, lw=1.2, label="Data, mean over fish")
     ax.plot([], [], color=INK, lw=1.5, ls="--", label="Model")
-    ax.legend(loc="upper right", fontsize=8, frameon=False)
+    ax.legend(loc="upper right", bbox_to_anchor=(1, 1.12), frameon=False)
 
 
 def style(ax: plt.Axes) -> None:
-    """One style for every panel: no grid, no top and right spines."""
+    """One style for every panel: no grid, no top and right spines, at most MAX_TICKS ticks per linear axis, FONTS."""
     ax.grid(False)
     ax.spines[["top", "right"]].set_visible(False)
+    for axis, scale in ((ax.xaxis, ax.get_xscale()), (ax.yaxis, ax.get_yscale())):
+        if scale == "linear" and len(axis.get_majorticklocs()) > MAX_TICKS + 1:
+            axis.set_major_locator(MaxNLocator(MAX_TICKS))
+    if ax.get_legend():
+        plt.setp(ax.get_legend().get_texts(), fontsize=FONTS["legend.fontsize"])
 
 
 def plot_counts(gof: dict, ax: plt.Axes) -> None:
     """
     Events per trial up to the data's 99th percentile, as the inter-event panel: the replicates' 95% band and median
-    (grey, dashed) and the data (blue), on a square-root scale that keeps the tail readable.
+    (grey, dashed) and the data (blue).
     """
     observed = gof["observed"]["stream_counts"]
     k_max = int(np.percentile(observed, 99))
@@ -178,18 +189,30 @@ def plot_counts(gof: dict, ax: plt.Axes) -> None:
     ax.fill_between(edges, np.append(lower, lower[-1]), np.append(upper, upper[-1]), step="post", color=BAND, alpha=0.35, lw=0, label="Bootstrap 95% band")
     ax.stairs(median, edges, color=INK, lw=1, ls="--", label="Bootstrap median")
     ax.stairs(share(observed), edges, color=OBSERVED, lw=2, label="Observed")
-    ax.set_yscale("function", functions=(np.sqrt, np.square))
     ax.set(xlim=(edges[0], edges[-1]), ylim=(0, None), xlabel="Events in trial", ylabel="Fraction of trials")
-    ax.legend(loc="upper right", fontsize=8, frameon=False)
+    ax.legend(loc="upper right", frameon=False)
+
+
+def plot_gaps(gof: dict, ax: plt.Axes) -> None:
+    """
+    The time from one event to the next within a trial: the fraction of intervals per bin (bins equally wide in log time),
+    as the events panel: the replicates' 95% band and median (grey, dashed) and the data (blue).
+    """
+    edges = gof["gap_edges"]
+    share = lambda counts: counts / max(counts.sum(), 1)
+    lower, median, upper = np.percentile([share(rep["gap_counts"]) for rep in gof["replicates"]], [2.5, 50, 97.5], axis=0)
+    ax.fill_between(edges, np.append(lower, lower[-1]), np.append(upper, upper[-1]), step="post", color=BAND, alpha=0.35, lw=0, label="Bootstrap 95% band")
+    ax.stairs(median, edges, color=INK, lw=1, ls="--", label="Bootstrap median")
+    ax.stairs(share(gof["observed"]["gap_counts"]), edges, color=OBSERVED, lw=2, label="Observed")
+    ax.set(xscale="log", xlim=(edges[0], edges[-1]), ylim=(0, None), xlabel="Inter-event interval (s)", ylabel="Probability")
+    ax.legend(loc="upper left", frameon=False)
 
 
 def plot_stimulus(ax: plt.Axes) -> None:
     """The prey's azimuth over the rate panels' time (ZebVR's cosine sweep, from trial start)."""
     t = np.linspace(0, TIME_SHOWN_S, 2000)
     ax.plot(t, prey_azimuth(t), color=INK, lw=1.2)
-    ax.set(ylabel="Prey\nazimuth (°)", yticks=np.arange(PREY_ARC_DEG[0], PREY_ARC_DEG[1] + 1, 10))
-    ax.tick_params(axis="y", labelsize=8)
-    ax.set_title("Prey stimulus, and the rate (right and left averaged)", fontsize=11)
+    ax.set(ylabel="Azimuth (°)", yticks=np.arange(PREY_ARC_DEG[0], PREY_ARC_DEG[1] + 1, 20))
     style(ax)
     ax.tick_params(labelbottom=False)
 
@@ -254,18 +277,50 @@ def mark_peaks(model: PointProcess, axes: list) -> None:
             fig.add_artist(Line2D([t, t], [bottom, top], transform=across, color=INK, alpha=0.2, lw=0.8, ls="-" if rank == 0 else ":", zorder=0))
 
 
+def spread_columns(columns: list, aic: plt.Axes) -> None:
+    """
+    The middle columns moved (layout frozen) so the gaps between all five columns, y labels included, are equal; the AIC
+    panel as high as the rows' panels together.
+    """
+    fig = aic.figure
+    renderer = fig.canvas.get_renderer()
+    left = lambda column: min(ax.yaxis.get_tightbbox(renderer).transformed(fig.transFigure.inverted()).x0 for ax in column)
+    right = lambda column: max(ax.get_position().x1 for ax in column)
+    widths = [right(column) - left(column) for column in columns[1:]]
+    gap = (aic.get_position().x0 - right(columns[0]) - sum(widths)) / len(columns)
+    x = right(columns[0]) + gap
+    for column, width in zip(columns[1:], widths):
+        shift = x - left(column)
+        for ax in column:
+            box = ax.get_position()
+            ax.set_position([box.x0 + shift, box.y0, box.width, box.height])
+        x += width + gap
+    top, bottom = columns[0][0].get_position().y1, columns[0][-1].get_position().y0
+    box = aic.get_position()
+    aic.set_position([box.x0, bottom, box.width, top - bottom])
+
+
+def legends_above(row: list) -> None:
+    """The first row's legends but the rate's (kept in its panel) in the empty strip above it (layout frozen), above their titles."""
+    for ax in row[1:]:
+        handles, labels = ax.get_legend_handles_labels()
+        ax.legend(handles, [SHORT_LABELS.get(label, label) for label in labels], loc="lower center", bbox_to_anchor=(0.5, 1),
+                  bbox_transform=offset_copy(ax.transAxes, ax.figure, y=TITLE_PAD + 1.6 * FONTS["axes.titlesize"], units="points"), frameon=False)
+
+
 def plot_aic(aic: pd.Series, ax: plt.Axes) -> None:
     """How much each rung lowers the AIC of the homogeneous rung, one bar per row of the figure."""
     gain = aic["Homogeneous Poisson"] - aic
     y = np.arange(len(gain))[::-1]
     ax.barh(y, gain, color=INK, height=0.4)
     for row, value in zip(y, gain):
-        ax.text(value, row, f" {value:,.0f}", va="center", fontsize=9)
+        ax.text(value, row, f" {value:,.0f}", va="center")
     ax.set_yticks([])
     ax.set(xlim=(min(0, gain.min()), 1.25 * gain.max()), ylim=(-0.5, len(gain) - 0.5))  # a bar level with each row
-    ax.set_title("AIC gain", fontsize=11)
-    ax.set_xlabel("AIC below the homogeneous rung")
+    ax.set_title(r"$\mathrm{AIC} = 2k - 2 \ln L$", pad=TITLE_PAD)
+    ax.set_xlabel("AIC reduction")
     style(ax)
+    ax.xaxis.set_major_locator(MaxNLocator(2))
     ax.spines["left"].set_visible(False)
 
 
@@ -280,11 +335,12 @@ def main() -> None:
     models = {role: fitted(config["models"][rung], args.models, dataset) for role, rung in RUNGS.items()}
     scratch = Path(tempfile.mkdtemp())
 
-    fig = plt.figure(figsize=(24, 3.8 * (len(models) + STIMULUS_HEIGHT)), layout="constrained")
+    plt.rcParams.update(FONTS)
+    fig = plt.figure(figsize=(19, 3.1 * (len(models) + STIMULUS_HEIGHT)), layout="constrained")
     grid = fig.add_gridspec(len(models) + 1, 5, width_ratios=[RATE_WIDTH, 1, 1, 1, 1], height_ratios=[STIMULUS_HEIGHT] + [1] * len(models))
     stimulus = [fig.add_subplot(grid[0, 0])]
     plot_stimulus(stimulus[0])
-    rate_axes = []
+    columns = [[] for _ in range(4)]
     for row, (role, (model, _)) in enumerate(models.items()):
         folder = rung_folder(RUNGS[role], model)
         print(f"{role}: {folder} ({model.name})")
@@ -292,43 +348,45 @@ def main() -> None:
         gof = model.parametric_gof_bootstrap(dataset, n_boot=n_boot, store=store)
         axes = [fig.add_subplot(grid[row + 1, 0], sharex=stimulus[0])] + [fig.add_subplot(grid[row + 1, column]) for column in range(1, 4)]
         plot_repetitions(model, dataset, axes[0])
-        rate_axes.append(axes[0])
         model.plot_panel_calibration(gof, axes[1])
         for band in [c for c in axes[1].collections if c.get_label().startswith("Pointwise")]:  # the simultaneous envelope only: the KS test's
             band.remove()
-        axes[1].legend(loc="upper left", fontsize=8, frameon=False)
+        axes[1].legend(loc="upper left", frameon=False)
         plot_counts(gof, axes[2])
-        model.plot_panel_post_event_gaps(gof, axes[3])
-        axes[0].set_ylabel(f"{role}\n\nIpsilateral J-turn rate (Hz)", fontsize=11)
-        formula, note = FORMULAS[role]
-        above = dict(xycoords="axes fraction", textcoords="offset points", va="bottom")  # not titles: the three of an axes share one pad
-        axes[0].annotate(note, (0, 1), xytext=(0, 6), fontsize=NOTE_SIZE, **above)
-        axes[0].annotate(formula, (0, 1), xytext=(0, 6 + 1.8 * NOTE_SIZE * bool(note)), fontsize=FORMULA_SIZE, **above)
-        axes[1].set(xlabel="Model CDF (uniform)", ylabel="Empirical CDF")
-        axes[3].set(xlabel="Inter-event interval (s)", ylabel="Fraction of intervals per decade")
+        plot_gaps(gof, axes[3])
+        axes[0].set_ylabel(f"{role}\n\nIpsilateral J-turn rate (Hz)")
+        axes[0].set_title(FORMULA_PLACEHOLDER, loc="left", pad=4, fontsize=FONTS["font.size"], alpha=0)
+        axes[1].set(xlabel="Theoretical CDF (uniform)", ylabel="Empirical CDF")
         for column, ax in enumerate(axes):  # one style; column titles, legends and x labels once
+            columns[column].append(ax)
             style(ax)
             ax.set_box_aspect(1 / RATE_WIDTH if column == 0 else 1)  # every panel as high as the square ones
-            ax.set_title(COLUMNS[column] if row == 0 and column else "", fontsize=11)
+            ax.set_title(COLUMNS[column] if row == 0 and column else "", pad=TITLE_PAD)
             if row and ax.get_legend():
                 ax.get_legend().remove()
             if row < len(models) - 1:
                 ax.set_xlabel("")
     shutil.rmtree(scratch)
-    plot_aic(pd.Series({role: model.aic for role, (model, _) in models.items()}), fig.add_subplot(grid[1:, 4]))
-    fig.get_layout_engine().set(hspace=0.1)
+    aic = fig.add_subplot(grid[1:, 4])
+    plot_aic(pd.Series({role: model.aic for role, (model, _) in models.items()}), aic)
+    fig.get_layout_engine().set(hspace=0)
     fig.align_ylabels(fig.axes)
     fig.canvas.draw()  # laid out: the rate panels' width (fixed by their aspect) given to the stimulus rows, the layout frozen
     fig.set_layout_engine("none")
+    spread_columns(columns, aic)
+    rate_axes = columns[0]
+    for ax, role in zip(rate_axes, models):  # laid out: the formulas may run past their panels
+        ax.set_title(FORMULAS[role], loc="left", pad=4, fontsize=FONTS["font.size"], alpha=1)
     rate = rate_axes[0].get_position()
     for ax in stimulus:
         ax.set_position([rate.x0, ax.get_position().y0, rate.width, ax.get_position().height])
     best = min((model for model, _ in models.values() if "phi1" in model.param_names), key=lambda m: m.aic)
     mark_peaks(best, stimulus + rate_axes)
+    legends_above([column[0] for column in columns])
     args.output.mkdir(parents=True, exist_ok=True)
     plt.rcParams["svg.fonttype"] = "none"
     for suffix in ("svg", "png"):
-        fig.savefig(args.output / f"{EXPERIMENT}_ladder_showcase.{suffix}", dpi=200)
+        fig.savefig(args.output / f"{EXPERIMENT}_ladder_showcase.{suffix}", dpi=200, bbox_inches="tight", pad_inches=0.15)
     print(f"Saved {args.output / EXPERIMENT}_ladder_showcase.svg and .png")
 
 
