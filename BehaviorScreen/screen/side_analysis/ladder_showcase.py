@@ -1,7 +1,6 @@
 """
-Showcase of five rungs of the prey capture ladder (ipsilateral J-turns): the homogeneous Poisson rung, its rate in the
-heatmaps' time bins (rung 21), the harmonic Poisson rung (stimulus-locked rate, no gains), it with fish and trial gains, and
-the renewal rung with those gains (RUNGS). One row per rung: its rate in the first and last repetitions against the
+Showcase of four rungs of the prey capture ladder (ipsilateral J-turns): the homogeneous Poisson rung, the harmonic Poisson
+rung (stimulus-locked rate, no gains), it with fish and trial gains, and the renewal rung with those gains (RUNGS). One row per rung: its rate in the first and last repetitions against the
 data, time rescaling, events per trial and gap after an event; on the right, their AICs.
 
     python -m BehaviorScreen.screen.side_analysis.ladder_showcase -d <data root> <models folder> <output folder>
@@ -37,10 +36,9 @@ from BehaviorScreen.screen.control_models.run_analysis import add_data_arguments
 from BehaviorScreen.screen.control_models.tasks import load_fit_records, reuse_saved_fit, rung_folder
 
 EXPERIMENT = "prey_capture_ipsi"
-RUNGS = {"Homogeneous Poisson": 0, "Time bins": 21, "Poisson harmonic": 5, "Poisson, fish and trial gains": 13, "Renewal": 15}
+RUNGS = {"Homogeneous Poisson": 0, "Poisson harmonic": 5, "Poisson, fish and trial gains": 13, "Renewal": 15}
 FORMULAS = {  # each row's model, building on the one above, on one line (the rungs' full formulas: their latex_formula)
     "Homogeneous Poisson": r"$\lambda = B$",
-    "Time bins": r"$\lambda(t) = B_k$",
     "Poisson harmonic": r"$\lambda_{stim}(t, m) = \left(A e^{-t/\tau} e^{\alpha_{peak} m} + B e^{\alpha_{baseline} m}\right)"
                         r"\left(1 + d(m)\,\left(\sin(\omega t + \phi_1) + \sin(2\omega t + \phi_2)\right)/2\right)$"
                         r"    (t: time in trial, m: repetition, d: the ripple's depth)",
