@@ -11,6 +11,7 @@ import json
 import sys
 from pathlib import Path
 
+import matplotlib.pyplot as plt
 import pandas as pd
 from matplotlib.text import Text
 
@@ -19,6 +20,7 @@ from BehaviorScreen.screen.line_tests.tier1_config import MAP_COLUMNS
 from BehaviorScreen.screen.line_tests.tier1_omnibus import EFFECT_LABEL, EFFECT_VMAX, ROW_ORDER, plot_tier1_map, standardized_effects
 
 FONT_SCALE = 1.4  # every text of the repo's map, larger
+plt.rcParams["svg.fonttype"] = "none"  # SVG text stays editable text
 LEFT_OUT = ("tbr1b",)  # lines whose ablation failed (screen_lines.csv; tbr1b_run3 is kept)
 
 
