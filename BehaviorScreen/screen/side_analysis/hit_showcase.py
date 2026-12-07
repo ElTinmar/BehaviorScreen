@@ -30,7 +30,7 @@ from BehaviorScreen.point_process.sided_process import SIDE_NAMES, sided_base
 from BehaviorScreen.screen.control_models.model_config import EVENT_TABLES, get_model_config
 from BehaviorScreen.screen.control_models.tasks import load_fit_records
 from BehaviorScreen.screen.line_names import line_name
-from BehaviorScreen.screen.line_tests.arm_absolute import axis_label, bootstrap_arm
+from BehaviorScreen.screen.line_tests.arm_absolute import bootstrap_arm
 from BehaviorScreen.screen.line_tests.dataset_utils import Arms, ntr_contrast
 from BehaviorScreen.screen.line_tests.screen_setup import EVENTS_CSV
 from BehaviorScreen.screen.line_tests.tier1_config import MAP_COLUMNS, PinnedArchitecture, tier1_behaviors
@@ -44,8 +44,11 @@ VARIANT = "best-poisson"  # the Tier 1 map the hits come from
 N_BOOT = 200
 N_WORKERS = 4  # bootstrap processes where machines.yaml gives this machine no workers (each holds an arm)
 COLORS = {"vehicle": "#4d4d4d", "ronidazole": "#b2182b"}
-plt.rcParams.update({"font.size": 13, "axes.titlesize": 13, "axes.labelsize": 13, "xtick.labelsize": 11,
-                     "ytick.labelsize": 11, "legend.fontsize": 11, "svg.fonttype": "none"})
+UNIT_IN, TIME_UNITS, HEIGHT_IN = 1.5, 2.5, 4.5  # width of an estimate panel, of a time course in those, the height (inches, printed at 100%)
+plt.rcParams.update({"font.size": 14, "axes.titlesize": 16, "axes.labelsize": 16, "xtick.labelsize": 14,
+                     "ytick.labelsize": 14, "legend.fontsize": 14, "figure.titlesize": 20, "svg.fonttype": "none"})
+UNITS = {"B": "Hz", "A": "Hz at onset", "A_peak": "turns per trial", "H": "per s", "D": "ipsi / contra"}  # estimate axes
+SHORT_ARMS = {"vehicle": "veh.", "ronidazole": "RON"}
 
 
 def tables(events: str) -> list:
@@ -105,14 +108,14 @@ def plot_time_courses(axes: list, summary: dict, rebin: int, max_time: Optional[
             t = merge((edges[:-1] + edges[1:]) / 2)
             shown = t <= (max_time or np.inf)
             course = arm["courses"][side]
-            ax.plot(t[shown], merge(course["data"])[shown], color=COLORS[name], lw=1.3, label=f"{name} ({arm['n_fish']} fish)")
-            ax.plot(t[shown], merge(course["model"])[shown], color=COLORS[name], lw=1.6, ls="--")
+            ax.plot(t[shown], merge(course["data"])[shown], color=COLORS[name], lw=1.8, label=f"{name} ({arm['n_fish']} fish)")
+            ax.plot(t[shown], merge(course["model"])[shown], color=COLORS[name], lw=2.2, ls="--")
         ax.set(xlim=(0, max_time or t[-1]), xlabel="Time in trial (s)", title=side)
     top = max(line.get_ydata().max() for ax in axes for line in ax.get_lines())
     for ax in axes:
         ax.set_ylim(0, 1.05 * top)
     axes[0].set_ylabel(summary["rate_label"])
-    axes[0].plot([], [], color="black", lw=1.6, ls="--", label="model")
+    axes[0].plot([], [], color="black", lw=2.2, ls="--", label="model")
 
 
 def plot_estimates(axes: list, summary: dict) -> None:
@@ -122,19 +125,19 @@ def plot_estimates(axes: list, summary: dict) -> None:
         rows = {name: table.loc[parameter] for name, table in estimates.items()}
         for x, (name, row) in enumerate(rows.items()):
             ax.errorbar(x, row["value"], yerr=[[row["value"] - row["ci_lo"]], [row["ci_hi"] - row["value"]]], fmt="o",
-                        color=COLORS[name], mfc="white" if row["at_bound"] else COLORS[name], ms=8, capsize=4, lw=1.5)
+                        color=COLORS[name], mfc="white" if row["at_bound"] else COLORS[name], ms=10, capsize=5, lw=2)
         if all(row[["value", "ci_lo", "ci_hi"]].gt(0).all() for row in rows.values()):
             ax.set_yscale("log")
             plain_log_ticks(ax.yaxis)
-        ax.set(xlim=(-0.6, 1.6), title=PARAMETER_LABELS.get(parameter, parameter), ylabel=axis_label(parameter, summary["model"]))
-        ax.set_xticks([0, 1], list(rows), rotation=30)
+        ax.set(xlim=(-0.6, 1.6), title=PARAMETER_LABELS.get(parameter, parameter), ylabel=UNITS.get(parameter, parameter))
+        ax.set_xticks([0, 1], [SHORT_ARMS[name] for name in rows])
 
 
 def figure(title: str, summary: dict, rebin: int, max_time: Optional[float]) -> plt.Figure:
     """The time courses on the left, the estimates on the right, the legend below."""
     n_sides, n_parameters = len(summary["sides"]), len(summary["arms"]["vehicle"]["estimates"])
-    fig = plt.figure(figsize=(4.5 * n_sides + 2.2 * n_parameters, 3.8), layout="constrained")
-    grid = fig.add_gridspec(1, n_sides + n_parameters, width_ratios=[2] * n_sides + [1] * n_parameters)
+    fig = plt.figure(figsize=(UNIT_IN * (TIME_UNITS * n_sides + n_parameters) + 0.5, HEIGHT_IN), layout="constrained")
+    grid = fig.add_gridspec(1, n_sides + n_parameters, width_ratios=[TIME_UNITS] * n_sides + [1] * n_parameters)
     time_axes = [fig.add_subplot(grid[0, i]) for i in range(n_sides)]
     plot_time_courses(time_axes, summary, rebin, max_time)
     plot_estimates([fig.add_subplot(grid[0, n_sides + i]) for i in range(n_parameters)], summary)

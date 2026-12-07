@@ -37,15 +37,15 @@ from BehaviorScreen.screen.control_models.tasks import load_fit_records, reuse_s
 
 EXPERIMENT = "prey_capture_ipsi"
 RUNGS = {"Homogeneous Poisson": 0, "Poisson harmonic": 5, "Poisson, fish and trial gains": 13, "Renewal": 15}
-FORMULAS = {  # each row's model, building on the one above, on one line (the rungs' full formulas: their latex_formula)
+ROW_LABELS = {"Homogeneous Poisson": "Homogeneous", "Poisson harmonic": "Harmonic", "Poisson, fish and trial gains": "Gains",
+              "Renewal": "Renewal"}  # short enough for a row at the poster's font size
+FORMULAS = {  # each row's model, building on the one above, on one line (symbols explained in the caption)
     "Homogeneous Poisson": r"$\lambda = B$",
     "Poisson harmonic": r"$\lambda_{stim}(t, m) = \left(A e^{-t/\tau} e^{\alpha_{peak} m} + B e^{\alpha_{baseline} m}\right)"
-                        r"\left(1 + d(m)\,\left(\sin(\omega t + \phi_1) + \sin(2\omega t + \phi_2)\right)/2\right)$"
-                        r"    (t: time in trial, m: repetition, d: the ripple's depth)",
+                        r"\left(1 + d(m)\,\left(\sin(\omega t + \phi_1) + \sin(2\omega t + \phi_2)\right)/2\right)$",
     "Poisson, fish and trial gains": r"$\lambda = g_f\,h_{fm}\,\lambda_{stim}(t, m),\quad g_f \sim \Gamma(r, r),\ h_{fm} \sim \Gamma(a, a)$",
     "Renewal": r"$\lambda = \rho(\Delta t_b)\,\lambda_{stim}(t, m)\,\left(g_f h_{fm} + E(\Delta t_e)\right),\quad"
-               r"\rho = 1 - e^{-(\Delta t_b/\tau_r)^k},\ E = A_{burst}\,(\Delta t_e/t_p)\,e^{1 - \Delta t_e/t_p}$"
-               r"    ($\Delta t_b$, $\Delta t_e$: time since the last bout, the last J-turn)",
+               r"\rho = 1 - e^{-(\Delta t_b/\tau_r)^k},\ E = A_{burst}\,(\Delta t_e/t_p)\,e^{1 - \Delta t_e/t_p}$",
 }
 FORMULA_PLACEHOLDER = r"$\lambda_{stim}(t)\,e^{\alpha}$"  # one formula line's height, reserved in the layout (the formulas run past the panel)
 # one row each; 5: Peak_Baseline_Ripple, 13: it with fish and trial gains, 15: those gains on a renewal
@@ -59,13 +59,14 @@ PREY_ARC_DEG = (20, 90)  # the prey's sweep, from and to (PREY_STIM_FREQ: its sp
 PEAK_WINDOW = 0.05  # of a sweep, on each side of a peak: the stretch of the prey's path marked around it
 PEAK_LW = 2.0  # the marked stretches, on the curve and on the y axis
 OUTWARD, BACK = "#7b4fb3", "#1baf7a"  # the prey's direction there (not blue: the data's, nor orange: the repetitions')
-STIMULUS_HEIGHT = 0.35  # the stimulus row's height, in rung rows
+STIMULUS_HEIGHT = 0.45  # the stimulus row's height, in rung rows
 RATE_WIDTH = 2.6  # the rate panels' width, in heights (the other panels are square)
 COLUMNS = ["", "Time rescaling (KS plot)", "Events per trial", "Inter-event intervals"]
-FONTS = {"font.size": 15, "axes.titlesize": 15, "axes.labelsize": 15, "xtick.labelsize": 13, "ytick.labelsize": 13, "legend.fontsize": 13}
+FONTS = {"font.size": 16, "axes.titlesize": 16, "axes.labelsize": 16, "xtick.labelsize": 14, "ytick.labelsize": 14, "legend.fontsize": 14}  # printed (A0 poster, at 100%)
+FIG_WIDTH, ROW_HEIGHT = 20.5, 2.6  # inches: about 525 x 310 mm printed for four rungs
 SHORT_LABELS = {"Simultaneous 95% envelope": "95% envelope"}  # legends that must fit the strip above the first row
 TITLE_PAD = 16  # points between the column titles and their panels
-MAX_TICKS = 4  # per linear axis, so the larger tick labels do not crowd
+MAX_TICKS = 3  # per linear axis, so the larger tick labels do not crowd
 
 
 def fitted(model: PointProcess, model_dir: Path, dataset: PointProcessDataset) -> Tuple[PointProcess, bool]:
@@ -187,7 +188,7 @@ def plot_counts(gof: dict, ax: plt.Axes) -> None:
     ax.fill_between(edges, np.append(lower, lower[-1]), np.append(upper, upper[-1]), step="post", color=BAND, alpha=0.35, lw=0, label="Bootstrap 95% band")
     ax.stairs(median, edges, color=INK, lw=1, ls="--", label="Bootstrap median")
     ax.stairs(share(observed), edges, color=OBSERVED, lw=2, label="Observed")
-    ax.set(xlim=(edges[0], edges[-1]), ylim=(0, None), xlabel="Events in trial", ylabel="Fraction of trials")
+    ax.set(xlim=(edges[0], edges[-1]), ylim=(0, None), xlabel="Events in trial", ylabel="Trials (share)")
     ax.legend(loc="upper right", frameon=False)
 
 
@@ -210,7 +211,7 @@ def plot_stimulus(ax: plt.Axes) -> None:
     """The prey's azimuth over the rate panels' time (ZebVR's cosine sweep, from trial start)."""
     t = np.linspace(0, TIME_SHOWN_S, 2000)
     ax.plot(t, prey_azimuth(t), color=INK, lw=1.2)
-    ax.set(ylabel="Azimuth (°)", yticks=np.arange(PREY_ARC_DEG[0], PREY_ARC_DEG[1] + 1, 20))
+    ax.set(ylabel="Azimuth\n(°)", yticks=np.arange(PREY_ARC_DEG[0], PREY_ARC_DEG[1] + 1, 20))
     style(ax)
     ax.tick_params(labelbottom=False)
 
@@ -236,8 +237,8 @@ def prey_azimuth(t: np.ndarray) -> np.ndarray:
 
 def mark_peak_windows(ax: plt.Axes, peaks: np.ndarray) -> None:
     """
-    On the azimuth curve, PEAK_WINDOW of a sweep on each side of every peak, coloured by the prey's direction (out
-    towards the arc's stop, or back), and the azimuths they cover as bars of the same colours on the y axis.
+    On the azimuth curve, PEAK_WINDOW of a sweep on each side of every peak, colored by the prey's direction (out
+    towards the arc's stop, or back), and the azimuths they cover as bars of the same colors on the y axis.
     """
     period = 1 / PREY_STIM_FREQ
     half = PEAK_WINDOW * period
@@ -334,7 +335,7 @@ def main() -> None:
     scratch = Path(tempfile.mkdtemp())
 
     plt.rcParams.update(FONTS)
-    fig = plt.figure(figsize=(19, 3.0 * (len(models) + STIMULUS_HEIGHT)), layout="constrained")
+    fig = plt.figure(figsize=(FIG_WIDTH, ROW_HEIGHT * (len(models) + STIMULUS_HEIGHT)), layout="constrained")
     grid = fig.add_gridspec(len(models) + 1, 5, width_ratios=[RATE_WIDTH, 1, 1, 1, 1], height_ratios=[STIMULUS_HEIGHT] + [1] * len(models))
     stimulus = [fig.add_subplot(grid[0, 0])]
     plot_stimulus(stimulus[0])
@@ -352,8 +353,8 @@ def main() -> None:
         axes[1].legend(loc="upper left", frameon=False)
         plot_counts(gof, axes[2])
         plot_gaps(gof, axes[3])
-        axes[0].set_ylabel(f"{role}\n\nIpsilateral J-turn rate (Hz)")
-        axes[0].set_title(FORMULA_PLACEHOLDER, loc="left", pad=14, fontsize=FONTS["font.size"], alpha=0)
+        axes[0].set_ylabel(f"{ROW_LABELS[role]}\n\nJ-turn rate (Hz)")
+        axes[0].set_title(FORMULA_PLACEHOLDER, loc="left", pad=14, fontsize=FONTS["xtick.labelsize"], alpha=0)
         axes[1].set(xlabel="Theoretical CDF (uniform)", ylabel="Empirical CDF")
         for column, ax in enumerate(axes):  # one style; column titles, legends and x labels once
             columns[column].append(ax)
@@ -374,7 +375,7 @@ def main() -> None:
     spread_columns(columns, aic)
     rate_axes = columns[0]
     for ax, role in zip(rate_axes, models):  # laid out: the formulas may run past their panels
-        ax.set_title(FORMULAS[role], loc="left", pad=14, fontsize=FONTS["font.size"], alpha=1)
+        ax.set_title(FORMULAS[role], loc="left", pad=14, fontsize=FONTS["xtick.labelsize"], alpha=1)
     rate = rate_axes[0].get_position()
     for ax in stimulus:
         ax.set_position([rate.x0, ax.get_position().y0, rate.width, ax.get_position().height])

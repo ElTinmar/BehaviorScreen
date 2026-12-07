@@ -47,10 +47,11 @@ WINDOWS_S = {  # the summary's averaging window (s) per stimulus, bins inside it
     "looming": (4.6, 5.3),  # the escape
     "bright -> dark": (0, 0.5),  # the O-bends: the first bin
 }
-CELL_IN = 0.2  # side of a heatmap cell
-GAP_IN = 0.25  # between the bout and saccade heatmaps
-BAR_ROWS = 7  # colour bar height, in cells
-plt.rcParams.update({"svg.fonttype": "none", "font.size": 9})
+CELL_IN = 0.23  # side of a heatmap cell (A0 poster: printed at this size, imported at 100%)
+GAP_IN = 0.3  # between the bout and saccade heatmaps
+BAR_ROWS = 7  # color bar height, in cells
+plt.rcParams.update({"svg.fonttype": "none", "font.size": 14})
+TITLE_PT = 20  # "bouts", "saccades"
 plt.rcParams["image.cmap"] = "inferno"
 
 
@@ -67,7 +68,7 @@ def figure(columns: int) -> tuple[plt.Figure, list[plt.Axes]]:
 
 
 def panel(fig: plt.Figure, ax: plt.Axes, kind: EventKind, rows: list, values: np.ndarray, title: str) -> None:
-    """The heatmap (NaN: white), its colour bar and its row labels; the columns are labelled by the caller."""
+    """The heatmap (NaN: white), its color bar and its row labels; the columns are labeled by the caller."""
     cmap = plt.get_cmap().with_extremes(bad="white")
     image = ax.imshow(values, aspect="auto", cmap=cmap, vmin=0, vmax=VMAX[kind.name], interpolation="none")
     height = min(BAR_ROWS, len(rows)) / len(rows)
@@ -81,9 +82,9 @@ def panel(fig: plt.Figure, ax: plt.Axes, kind: EventKind, rows: list, values: np
     for category in dict.fromkeys(categories):
         index = np.flatnonzero(np.array(categories, dtype=object) == category)
         ax.annotate(NAMES.get(category, str(category)), (0, index.mean()), xycoords=("axes fraction", "data"),
-                    xytext=(-16, 0), textcoords="offset points", ha="right", va="center", fontsize=10)
-    ax.annotate(title, (0, 0.5), xycoords="axes fraction", xytext=(-180, 0), textcoords="offset points",
-                rotation=90, ha="right", va="center", fontsize=18)
+                    xytext=(-26, 0), textcoords="offset points", ha="right", va="center")
+    ax.annotate(title, (0, 0.5), xycoords="axes fraction", xytext=(-200, 0), textcoords="offset points",
+                rotation=90, ha="right", va="center", fontsize=TITLE_PT)
     ax.set_xticks([])
     for spine in ax.spines.values():
         spine.set_visible(False)
@@ -138,7 +139,7 @@ def summary_figure(bouts: pd.DataFrame, saccades: pd.DataFrame) -> plt.Figure:
         for column, epoch in enumerate(block.columns):
             if block.shape[1] > 1:
                 axes[0].text(x + column, -0.7, side_label(epoch), ha="center", va="bottom", fontweight="bold")
-        axes[0].text(x + (block.shape[1] - 1) / 2, -2, stimulus, rotation=90, ha="center", va="bottom")
+        axes[0].text(x + (block.shape[1] - 1) / 2, -2.2, stimulus, rotation=90, ha="center", va="bottom")
         x += block.shape[1] + 1
     return fig
 
