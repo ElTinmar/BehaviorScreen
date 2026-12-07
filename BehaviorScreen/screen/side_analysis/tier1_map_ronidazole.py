@@ -1,0 +1,40 @@
+"""
+The Tier 1 map in Glass's delta (as tier1_map), restricted to the ablations (ronidazole against vehicle: the NTR lines
+and WT, no mutants) and to the cells with enough fish to reach significance ('testable'); a line without such a cell is
+left out, the others' other cells are drawn as not tested (and the legend's "too few fish" entry dropped). Glass's delta keeps the screen's scale: each column's SD of
+control fish over every reference arm. Rows in the variant's map order, without its dendrogram or fish counts.
+
+python tier1_map_ronidazole.py <line_tests variant folder, e.g. line_tests/best> <output.svg>
+"""
+
+import json
+import sys
+from pathlib import Path
+
+import pandas as pd
+
+from BehaviorScreen.screen.line_tests.fdr import ALPHA
+from BehaviorScreen.screen.line_tests.tier1_config import MAP_COLUMNS
+from BehaviorScreen.screen.line_tests.tier1_omnibus import EFFECT_LABEL, EFFECT_VMAX, ROW_ORDER, plot_tier1_map, standardized_effects
+
+
+def main(folder: Path, output: Path) -> None:
+    read = lambda name: pd.read_csv(folder / f"{name}.csv", dtype={"line": str})
+    tier1, params, posthoc = read("tier1_results"), read("tier1_parameters"), read("parameter_tests")
+    effects = standardized_effects(params, tier1)
+    kept = tier1[(tier1["family"] == "ntr") & (tier1["status"] == "ok") & (tier1["testable"] == True)]
+    rows = [row for row in json.loads((folder / ROW_ORDER).read_text())["rows"] if row in set(kept["line"])]
+    behaviors = [behavior for behavior in MAP_COLUMNS if behavior in set(kept["behavior"])]
+    fig, _ = plot_tier1_map(effects[effects["line"].isin(rows)], kept.drop(columns=["n_fish_ref", "n_fish_test"]), behaviors, rows, vmax=EFFECT_VMAX, se_half_size=None,
+                            colorbar_label=EFFECT_LABEL, column_labels=MAP_COLUMNS, posthoc=posthoc,
+                            frame_label=f"significant (q < {ALPHA:g})")
+    legend = fig.legends[0]  # without the hatched "too few fish" entry: those cells are left out here
+    kept_entries = [(h, t.get_text()) for h, t in zip(legend.legend_handles, legend.get_texts()) if not t.get_text().startswith("too few fish")]
+    legend.remove()
+    fig.legend(*zip(*kept_entries), loc="lower left", bbox_to_anchor=legend.get_bbox_to_anchor().transformed(fig.transFigure.inverted()).p0, ncol=3, frameon=False, fontsize=7)
+    fig.savefig(output, bbox_inches="tight")
+    print(f"{len(rows)} lines, {len(kept)} cells: {output}")
+
+
+if __name__ == "__main__":
+    main(Path(sys.argv[1]), Path(sys.argv[2]))
