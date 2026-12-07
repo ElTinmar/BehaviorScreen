@@ -21,6 +21,11 @@ from BehaviorScreen.screen.line_tests.tier1_omnibus import EFFECT_LABEL, EFFECT_
 
 FONT_SCALE = 1.4  # every text of the repo's map, larger
 plt.rcParams["svg.fonttype"] = "none"  # SVG text stays editable text
+PROTOCOL_ORDER = [  # map columns in the protocol's order (protocol.py), as the stimulus heatmaps
+    "prey_capture_ipsi", "prey_capture_convergent_saccade", "prey_capture_divergent_saccade", "phototaxis", "spont_dark",
+    "dark_flash", "omr_lateral", "omr_forward", "spont_bright", "okr", "okr_conjugate_saccades", "looming",
+    "looming_divergent_saccade", "after_looming",
+]
 LEFT_OUT = ("tbr1b",)  # lines whose ablation failed (screen_lines.csv; tbr1b_run3 is kept)
 
 
@@ -30,7 +35,7 @@ def main(folder: Path, output: Path) -> None:
     effects = standardized_effects(params, tier1)
     kept = tier1[(tier1["family"] == "ntr") & (tier1["status"] == "ok") & (tier1["testable"] == True) & ~tier1["line"].isin(LEFT_OUT)]
     rows = [row for row in json.loads((folder / ROW_ORDER).read_text())["rows"] if row in set(kept["line"])]
-    behaviors = [behavior for behavior in MAP_COLUMNS if behavior in set(kept["behavior"])]
+    behaviors = [behavior for behavior in PROTOCOL_ORDER if behavior in set(kept["behavior"])]
     fig, _ = plot_tier1_map(effects[effects["line"].isin(rows)], kept.drop(columns=["n_fish_ref", "n_fish_test"]), behaviors, rows, vmax=EFFECT_VMAX, se_half_size=None,
                             colorbar_label=EFFECT_LABEL, column_labels=MAP_COLUMNS, posthoc=posthoc,
                             frame_label=f"significant (q < {ALPHA:g})")
