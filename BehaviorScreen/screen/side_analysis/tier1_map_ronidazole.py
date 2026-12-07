@@ -12,10 +12,13 @@ import sys
 from pathlib import Path
 
 import pandas as pd
+from matplotlib.text import Text
 
 from BehaviorScreen.screen.line_tests.fdr import ALPHA
 from BehaviorScreen.screen.line_tests.tier1_config import MAP_COLUMNS
 from BehaviorScreen.screen.line_tests.tier1_omnibus import EFFECT_LABEL, EFFECT_VMAX, ROW_ORDER, plot_tier1_map, standardized_effects
+
+FONT_SCALE = 1.4  # every text of the repo's map, larger
 
 
 def main(folder: Path, output: Path) -> None:
@@ -28,10 +31,17 @@ def main(folder: Path, output: Path) -> None:
     fig, _ = plot_tier1_map(effects[effects["line"].isin(rows)], kept.drop(columns=["n_fish_ref", "n_fish_test"]), behaviors, rows, vmax=EFFECT_VMAX, se_half_size=None,
                             colorbar_label=EFFECT_LABEL, column_labels=MAP_COLUMNS, posthoc=posthoc,
                             frame_label=f"significant (q < {ALPHA:g})")
-    legend = fig.legends[0]  # without the hatched "too few fish" entry: those cells are left out here
-    kept_entries = [(h, t.get_text()) for h, t in zip(legend.legend_handles, legend.get_texts()) if not t.get_text().startswith("too few fish")]
+    legend = fig.legends[0]  # rebuilt right of the colour bar, in one column, without the "too few fish" entry (left out here)
+    entries = [(h, t.get_text()) for h, t in zip(legend.legend_handles, legend.get_texts()) if not t.get_text().startswith("too few fish")]
     legend.remove()
-    fig.legend(*zip(*kept_entries), loc="lower left", bbox_to_anchor=legend.get_bbox_to_anchor().transformed(fig.transFigure.inverted()).p0, ncol=3, frameon=False, fontsize=7)
+    for text in fig.findobj(Text):
+        text.set_fontsize(FONT_SCALE * text.get_fontsize())
+    colorbar = fig.axes[-1]
+    colorbar.set_ylabel("Glass's Δ\n(SDs of control fish)")
+    fig.canvas.draw()
+    right = colorbar.get_tightbbox().transformed(fig.transFigure.inverted()).x1
+    fig.legend(*zip(*entries), loc="upper left", bbox_to_anchor=(right, colorbar.get_position().y1), frameon=False,
+               fontsize=FONT_SCALE * 7)
     fig.savefig(output, bbox_inches="tight")
     print(f"{len(rows)} lines, {len(kept)} cells: {output}")
 
