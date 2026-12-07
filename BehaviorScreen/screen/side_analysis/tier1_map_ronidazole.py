@@ -43,9 +43,11 @@ def main(folder: Path, output: Path) -> None:
     legend = fig.legends[0]  # rebuilt right of the colour bar, in one column, without "too few fish" (left out here) and "not tested"
     entries = [(h, t.get_text()) for h, t in zip(legend.legend_handles, legend.get_texts()) if not t.get_text().startswith(("too few fish", "not tested"))]
     legend.remove()
-    for patch in [*fig.axes[0].patches, *(h for h, label in entries if label == "no estimate")]:  # no estimate: hatched
-        if to_hex(patch.get_facecolor()) == MISSING:
-            patch.set(facecolor="white", edgecolor=MISSING, hatch="////", linewidth=0)
+    missing = [patch for patch in fig.axes[0].patches if to_hex(patch.get_facecolor()) == MISSING]
+    if not missing:  # the repo lists "no estimate" whether or not a cell lacks one
+        entries = [(h, label) for h, label in entries if label != "no estimate"]
+    for patch in [*missing, *(h for h, label in entries if label == "no estimate")]:  # no estimate: hatched
+        patch.set(facecolor="white", edgecolor=MISSING, hatch="////", linewidth=0)
     for text in fig.findobj(Text):
         text.set_fontsize(FONT_SCALE * text.get_fontsize())
     colorbar = fig.axes[-1]
