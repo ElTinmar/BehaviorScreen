@@ -13,11 +13,12 @@ from pathlib import Path
 
 import matplotlib.pyplot as plt
 import pandas as pd
+from matplotlib.colors import to_hex
 from matplotlib.text import Text
 
 from BehaviorScreen.screen.line_tests.fdr import ALPHA
 from BehaviorScreen.screen.line_tests.tier1_config import MAP_COLUMNS
-from BehaviorScreen.screen.line_tests.tier1_omnibus import EFFECT_LABEL, EFFECT_VMAX, ROW_ORDER, plot_tier1_map, standardized_effects
+from BehaviorScreen.screen.line_tests.tier1_omnibus import EFFECT_LABEL, EFFECT_VMAX, MISSING, ROW_ORDER, plot_tier1_map, standardized_effects
 
 FONT_SCALE = 1.4  # every text of the repo's map, larger
 plt.rcParams["svg.fonttype"] = "none"  # SVG text stays editable text
@@ -26,7 +27,7 @@ PROTOCOL_ORDER = [  # map columns in the protocol's order (protocol.py), as the 
     "dark_flash", "omr_lateral", "omr_forward", "spont_bright", "okr", "okr_conjugate_saccades", "looming",
     "looming_divergent_saccade", "after_looming",
 ]
-LEFT_OUT = ("tbr1b",)  # lines whose ablation failed (screen_lines.csv; tbr1b_run3 is kept)
+LEFT_OUT = ("tbr1b", "pth2")  # lines not shown (screen_lines.csv folders; tbr1b: its failed run, tbr1b_run3 is kept)
 
 
 def main(folder: Path, output: Path) -> None:
@@ -39,9 +40,12 @@ def main(folder: Path, output: Path) -> None:
     fig, _ = plot_tier1_map(effects[effects["line"].isin(rows)], kept.drop(columns=["n_fish_ref", "n_fish_test"]), behaviors, rows, vmax=EFFECT_VMAX, se_half_size=None,
                             colorbar_label=EFFECT_LABEL, column_labels=MAP_COLUMNS, posthoc=posthoc,
                             frame_label=f"significant (q < {ALPHA:g})")
-    legend = fig.legends[0]  # rebuilt right of the colour bar, in one column, without the "too few fish" entry (left out here)
-    entries = [(h, t.get_text()) for h, t in zip(legend.legend_handles, legend.get_texts()) if not t.get_text().startswith("too few fish")]
+    legend = fig.legends[0]  # rebuilt right of the colour bar, in one column, without "too few fish" (left out here) and "not tested"
+    entries = [(h, t.get_text()) for h, t in zip(legend.legend_handles, legend.get_texts()) if not t.get_text().startswith(("too few fish", "not tested"))]
     legend.remove()
+    for patch in [*fig.axes[0].patches, *(h for h, label in entries if label == "no estimate")]:  # no estimate: hatched
+        if to_hex(patch.get_facecolor()) == MISSING:
+            patch.set(facecolor="white", edgecolor=MISSING, hatch="////", linewidth=0)
     for text in fig.findobj(Text):
         text.set_fontsize(FONT_SCALE * text.get_fontsize())
     colorbar = fig.axes[-1]
