@@ -313,11 +313,16 @@ class PointProcessDataset:
             **changes,
         )
 
-    def select(self, **criteria: Union[int, Sequence[int]]) -> "PointProcessDataset":
-        """Events whose marks are among the given values, e.g. select(category=[0, 1], laterality=1)."""
+    def matches(self, **criteria: Union[int, Sequence[int]]) -> np.ndarray:
+        """Per event, whether its marks are among the given values, e.g. matches(category=[0, 1], laterality=1)."""
         keep = np.ones(len(self.event_times), dtype=bool)
         for key, values in criteria.items():
             keep &= np.isin(self.marks[key], np.atleast_1d(values))
+        return keep
+
+    def select(self, **criteria: Union[int, Sequence[int]]) -> "PointProcessDataset":
+        """Events whose marks are among the given values (matches)."""
+        keep = self.matches(**criteria)
         return self._with_events(keep, self.event_fish_idx[keep])
 
     def fish(self, indices: Sequence[int]) -> "PointProcessDataset":

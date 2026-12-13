@@ -1,0 +1,62 @@
+"""Every bout and its type (marked_process.py): a fit recovers the rate's dip and the turns' side transient."""
+import numpy as np
+import pytest
+
+from BehaviorScreen.point_process.dataset import PointProcessDataset
+from BehaviorScreen.point_process.frailty import SideFrailty
+from BehaviorScreen.point_process.marked_process import NONDIRECTIONAL, LogOdds, MarkedRenewalProcess
+from BehaviorScreen.point_process.poisson_process import RateKernelFactory
+from BehaviorScreen.point_process.renewal_process import RenewalKernelFactory
+from BehaviorScreen.point_process.sided_process import IPSI
+
+TRUE = {"B": 3.0, "f_dip": 0.7, "t_dip": 0.15, "k_dip": 2.0, "alpha_B": 0.01, "turn_z0": -0.7, "turn_alpha": 0.02,
+        "side_z0": -0.15, "side_alpha": 0.0, "side_A": 1.5, "side_alpha_A": 0.0, "side_t_peak": 0.2, "side_k": 1.5,
+        "tau_refractory": 0.45, "k_refractory": 4.0}
+
+
+def model() -> MarkedRenewalProcess:
+    return MarkedRenewalProcess(RateKernelFactory.onset_dip(), LogOdds.trend(), LogOdds.onset_pulse(), RenewalKernelFactory.weibull_recovery())
+
+
+def design(rng: np.random.Generator, n_fish: int, n_trials: int = 10) -> PointProcessDataset:
+    """Streams of 24 s without events, each with the fish's last bout 0.5 to 3 s before the window, as the loader gives."""
+    fish, trial = np.meshgrid(np.arange(n_fish), np.arange(n_trials), indexing="ij")
+    common = dict(fish_trial_mask=np.ones((n_fish, n_trials), bool), fish_ids=np.arange(n_fish), duration_s=24.0)
+    before = PointProcessDataset(event_times=-rng.uniform(0.5, 3.0, fish.size), event_trials_idx=trial.ravel(), event_fish_idx=fish.ravel(), **common)
+    none = np.zeros(0, int)
+    return PointProcessDataset(event_times=np.zeros(0), event_trials_idx=none, event_fish_idx=none, marks={"laterality": none}, history=before, **common)
+
+
+def simulated(rng: np.random.Generator, n_fish: int = 40) -> tuple:
+    """Bouts of the true model on design's streams."""
+    truth = model()
+    truth.set_params(np.array([TRUE[n] for n in truth.param_names]))
+    return truth, truth.simulate_dataset(design(rng, n_fish), rng)
+
+
+def test_the_marks_split_every_bout_into_turns_by_side_and_others() -> None:
+    truth, dataset = simulated(np.random.default_rng(0), n_fish=10)
+    sides = dataset.marks["laterality"]
+    assert np.mean(sides != NONDIRECTIONAL) == pytest.approx(1 / (1 + np.exp(0.7 - 0.02 * 4.5)), abs=0.03)
+    fish, log_odds, is_ipsi = truth.side_terms(dataset, truth.params_)
+    assert len(fish) == np.sum(sides != NONDIRECTIONAL) and np.array_equal(is_ipsi, sides[sides != NONDIRECTIONAL] == IPSI)
+    assert len(dataset.history.event_times) == len(dataset.event_times) + dataset.fish_trial_mask.sum()  # and the bouts before the window
+    assert truth.nll(truth.params_, dataset) == pytest.approx(truth._nll(list(truth.params_), dataset), rel=1e-6)  # JAX = NumPy
+
+
+def test_a_fit_recovers_the_dip_and_the_side_transient() -> None:
+    _, dataset = simulated(np.random.default_rng(1))
+    fitted = model()
+    fitted.fit(dataset)
+    got = dict(zip(fitted.param_names, fitted.params_))
+    for name, tolerance in {"B": 0.15, "f_dip": 0.15, "t_dip": 0.03, "turn_z0": 0.1, "side_A": 0.4, "side_t_peak": 0.06, "tau_refractory": 0.05}.items():
+        assert got[name] == pytest.approx(TRUE[name], abs=tolerance), name
+
+
+def test_side_frailty_fits_on_the_turns() -> None:
+    truth, dataset = simulated(np.random.default_rng(2), n_fish=20)
+    wrapped = SideFrailty(model(), trial_gain=True)
+    wrapped.fit(dataset)
+    assert np.isfinite(wrapped.fit_result.fun)
+    rate = wrapped.compute_expected_rate(dataset, side=IPSI)
+    assert rate.shape == (dataset.num_trials, len(dataset.t_centers)) and np.all(rate >= 0)

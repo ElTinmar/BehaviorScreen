@@ -10,6 +10,7 @@ from .dataset import PointProcessDataset
 from .point_process import PointProcess, thin
 from .kernel_shapes import (
     exgaussian_shape,
+    peak_normalized_pulse,
     sigmoid_bounded,
     logit_bounded,
 )
@@ -488,6 +489,27 @@ class RateKernelFactory:
             initial_guesses=[0.3, 0.5, 1.0, 0.0],
             bounds=[(1e-4, 20.0), (0.0, 1.0), (0.05, 20.0), (-2.0, 2.0)],
             latex_formula=r"$\lambda(t, m) = B e^{\alpha_B m}\left(1 - f_{\text{dip}} e^{-t/\tau_{\text{dip}}}\right)$",
+        )
+
+    @staticmethod
+    def onset_dip() -> RateKernel:
+        """
+        lambda(t,m) = B*exp(alpha_B*m)*(1 - f_dip*pulse(t; t_dip, k_dip)): a brief, delayed drop of the rate after onset
+        (pulse: peak_normalized_pulse, 0 at onset, 1 at t_dip), e.g. every bout stalling a moment when the light changes.
+        """
+
+        def _func(t: np.ndarray, trial: np.ndarray, params: List[float]) -> np.ndarray:
+            B, f_dip, t_dip, k_dip, alpha_B = params
+            return B * xp.exp(alpha_B * trial) * (1.0 - f_dip * peak_normalized_pulse(t, t_dip, k_dip))
+
+        return RateKernel(
+            name="OnsetDip",
+            func=_func,
+            param_names=["B", "f_dip", "t_dip", "k_dip", "alpha_B"],
+            initial_guesses=[3.0, 0.6, 0.13, 2.0, 0.0],
+            bounds=[(1e-4, 50.0), (0.0, 0.99), (0.02, 3.0), (0.3, 20.0), (-2.0, 2.0)],
+            latex_formula=r"$\lambda(t, m) = B e^{\alpha_B m}\left(1 - f_{\text{dip}}\,p(t; t_{\text{dip}}, k_{\text{dip}})\right),\ "
+                          r"p(t; t_p, k) = (t/t_p)^k e^{k(1 - t/t_p)}$",
         )
 
     @staticmethod

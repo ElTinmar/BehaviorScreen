@@ -153,12 +153,14 @@ class BehavioralDataLoader:
         binning_dt: float = 0.02,
         t_start: float = 0.0,
         t_end: float = 24.0,
+        all_bouts: bool = False,
     ) -> PointProcessDataset:
         """
         Streams are the usable trials (presented and tracked), all treated as
         observed over [t_start, t_end); events are those within that window, of
         the requested categories and lateralities (None: all), marked with
-        both.
+        both. all_bouts: every bout in the window is an event, those not requested
+        without a side (laterality NONDIRECTIONAL): the bout types of MarkedRenewalProcess.
         """
         codes = None if category is None else self._category_codes(category)
         lateralities = None if laterality is None else [int(l) for l in np.atleast_1d(laterality)]
@@ -220,8 +222,11 @@ class BehavioralDataLoader:
             "marks": {key: np.concatenate([values, before[column].to_numpy()])
                       for (key, values), column in zip(dataset.marks.items(), (self.category_column, "laterality"))},
         })
-        criteria = {"category": codes, "laterality": lateralities}
-        return replace(dataset.select(**{key: values for key, values in criteria.items() if values is not None}), history=history)
+        criteria = {key: values for key, values in {"category": codes, "laterality": lateralities}.items() if values is not None}
+        if not all_bouts:
+            return replace(dataset.select(**criteria), history=history)
+        sides = np.where(dataset.matches(**criteria), dataset.marks["laterality"], int(Laterality.NONDIRECTIONAL))
+        return replace(dataset, marks={**dataset.marks, "laterality": sides}, category_label=f"all, sides of {category_label}", history=history)
 
     def _fish_hours(self, fish_ids: np.ndarray) -> Optional[np.ndarray]:
         """Each fish's recording start time (h), from the table's cos/sin_daytime (NaN for a fish without events); None without them."""

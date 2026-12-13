@@ -15,13 +15,13 @@ from scipy import stats
 
 from .dataset import PointProcessDataset
 from .point_process import PointProcess
-from .sided_process import IPSI, sided_base
+from .sided_process import CONTRA, IPSI, sided_base
 
 
 def side_events(dataset: PointProcessDataset, model: PointProcess) -> Dict[str, np.ndarray]:
-    """Events the model gives a side to (first events for escapes), their side and its model probability."""
+    """Events the model gives a side to (first events for escapes, those with a side), their side and its model probability."""
     base = sided_base(model)
-    events = dataset.first_events() if base.is_survival else dataset
+    events = (dataset.first_events() if base.is_survival else dataset).select(laterality=[IPSI, CONTRA])
     return {
         "time": events.event_times,
         "trial": events.event_trials_idx,

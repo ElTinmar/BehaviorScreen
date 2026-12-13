@@ -261,7 +261,7 @@ FOLDER_TOKENS = [
     (r"LognormalSideMixedEffects", "side_lngain"), (r"LognormalMixedEffects", "lngain"),
     (r"DiscreteSideMixedEffects", "side_dgain"), (r"DiscreteMixedEffects", "dgain"),
     (r"BaselineOnly", "baseline_gain"), (r"\+Trial", "trial"), (r"\+Hour", "hour"), (r"SidedSurvival", "sided_survival"),
-    (r"(?<!Sided)Survival ", "survival"), (r"Renewal", "renewal"), (r"Hawkes", "hawkes"),
+    (r"(?<!Sided)Survival ", "survival"), (r"Marked", "marked"), (r"Renewal", "renewal"), (r"Hawkes", "hawkes"),
     (r"Saturating", "sat"), (r"\+Ceiling", "ceil"), (r"\+Engagement", "eng"), (r"\+Active", "act"),
 ]
 
@@ -321,7 +321,7 @@ def plot_rung(
     """
     out_dir = model_dir / rung_folder(index, model)
     try:
-        if model.uses_history:
+        if model.uses_history and len(other_bouts_dataset(dataset).event_times):
             model.competing = competing_bouts(dataset, model_dir)
         plot_model(dataset, model, out_dir)
         store = replicates.store(out_dir / "gof_replicates")

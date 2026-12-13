@@ -13,7 +13,8 @@ from BehaviorScreen.jobs import Jobs, add_local_argument
 from BehaviorScreen.screen.paths import CONTROL_FITS
 
 EXPERIMENTS = Path(__file__).with_name("experiments.txt").read_text().split()
-HEAVY = {"after_looming", "phototaxis"}
+EXPLORATORY = ["phototaxis_bouts"]  # fitted only when named: not in the screen
+HEAVY = {"after_looming", "phototaxis", "phototaxis_bouts"}
 LIGHT = {"prey_capture_convergent_saccade", "prey_capture_divergent_saccade", "okr_conjugate_saccades", "looming",
          "looming_divergent_saccade", "dark_flash"}
 MEMORY = {4: "500000", 2: "160G", 1: "32G"}  # by GPUs
@@ -21,11 +22,11 @@ MEMORY = {4: "500000", 2: "160G", 1: "32G"}  # by GPUs
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("experiments", nargs="*", metavar="experiment", help="of experiments.txt (default: all)")
+    parser.add_argument("experiments", nargs="*", metavar="experiment", help=f"of experiments.txt (default: all) or {EXPLORATORY}")
     parser.add_argument("--modes", nargs="+", choices=["diagnostics", "fit", "plot"], default=["fit"], help="run_analysis modes, in this order")
     add_local_argument(parser)
     args = parser.parse_args()
-    if unknown := sorted(set(args.experiments) - set(EXPERIMENTS)):
+    if unknown := sorted(set(args.experiments) - set(EXPERIMENTS + EXPLORATORY)):
         parser.error(f"not in experiments.txt: {unknown}")
     jobs = Jobs(args.local)
     for experiment in args.experiments or EXPERIMENTS:

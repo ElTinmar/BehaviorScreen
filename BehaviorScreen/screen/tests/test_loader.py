@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from BehaviorScreen.core import Stim
+from BehaviorScreen.core import Laterality, Stim
 from BehaviorScreen.screen.loader import BehavioralDataLoader
 
 # presentation order of the two epochs of the stimulus: left 0, right 0, left 1, right 1
@@ -65,6 +65,12 @@ def test_selected_events_keep_every_bout_as_history(loader: BehavioralDataLoader
     assert (data.event_times.tolist(), data.event_fish_idx.tolist()) == ([1.0], [0])
     assert sorted(data.history.event_times) == [0.5, 1.0, 2.0]
     assert np.array_equal(data.history.fish_trial_mask, data.fish_trial_mask)
+
+
+def test_all_bouts_are_events_with_a_side_only_where_selected(loader: BehavioralDataLoader) -> None:
+    data = loader.prepare_dataset(category=[0], laterality=[1], stim=Stim.OMR, t_end=24.0, all_bouts=True)
+    found = sorted(zip(data.event_times, data.marks["laterality"]))
+    assert found == [(0.5, int(Laterality.NONDIRECTIONAL)), (1.0, 1), (2.0, int(Laterality.NONDIRECTIONAL))]
 
 
 def test_window_start_shifts_event_times(loader: BehavioralDataLoader) -> None:

@@ -14,6 +14,7 @@ from BehaviorScreen.point_process.frailty import (
     ZeroInflatedGammaMixedEffectsProcess,
 )
 from BehaviorScreen.screen.loader import BehavioralDataLoader
+from BehaviorScreen.point_process.marked_process import LogOdds, MarkedRenewalProcess
 from BehaviorScreen.point_process.point_process import PointProcess
 from BehaviorScreen.point_process.poisson_process import (
     PoissonProcess,
@@ -139,6 +140,27 @@ def sided_renewal(ipsi: RateKernel, contra: RateKernel, shape_k: float = 1.0) ->
     return SidedRenewalProcess(ipsi, contra, RenewalKernelFactory.weibull_recovery(), stimulus_burst(shape_k))
 
 
+def marked_renewal(kernel: RateKernel, turn: RateKernel, side: RateKernel) -> MarkedRenewalProcess:
+    """Every bout (kernel, recovery from the last bout), a turn with log odds turn, ipsi among turns with log odds side."""
+    return MarkedRenewalProcess(kernel, turn, side, RenewalKernelFactory.weibull_recovery())
+
+
+def marked_models() -> List[PointProcess]:
+    """
+    Every bout as one renewal process with a brief dip after onset, the stimulus in which bouts are turns
+    and to which side (a transient of the side log odds); without a fish effect, with a fish gain and side
+    preference, with a trial gain as well, and with trends across trials that level off and the time of day.
+    """
+    bouts = lambda kernel=RateKernelFactory.onset_dip: marked_renewal(kernel(), LogOdds.trend(), LogOdds.onset_pulse())
+    return [
+        marked_renewal(flat(), LogOdds.constant(), LogOdds.constant()),
+        bouts(),
+        side_gamma(bouts()),
+        side_gamma(bouts(), trial_gain=True),
+        side_gamma(bouts(lambda: saturating_trials(RateKernelFactory.onset_dip())), trial_gain=True, time_of_day=True),
+    ]
+
+
 def sided_survival(kernel: RateKernel) -> SidedSurvivalProcess:
     """Escapes to either side as competing risks; D: odds of escaping away (contra)."""
     return SidedSurvivalProcess(kernel)
@@ -235,19 +257,21 @@ def survival_models(*kernels: Callable[[], object], sided: bool = False) -> List
 
 
 def experiment(
-    dataset_args: dict, models: List[PointProcess], events: str = "bouts"
+    dataset_args: dict, models: List[PointProcess], events: str = "bouts", null: Optional[PointProcess] = None,
 ) -> dict:
     """
     The null model describes the same data as the candidates: sided models also
     predict each event's side, so their null is the sided constant-rate model.
     It is the first rung of the ladder (models), unless a candidate already is it.
+    null: another one, e.g. a candidate (a model of every bout and its type).
     """
-    is_sided = sided_base(models[0]) is not None
-    if models[0].is_survival:
-        hazard = SurvivalKernelFactory.constant_hazard()
-        null = sided_survival(hazard) if is_sided else SurvivalProcess(hazard)
-    else:
-        null = sided(flat(), flat()) if is_sided else poisson(flat())
+    if null is None:
+        is_sided = sided_base(models[0]) is not None
+        if models[0].is_survival:
+            hazard = SurvivalKernelFactory.constant_hazard()
+            null = sided_survival(hazard) if is_sided else SurvivalProcess(hazard)
+        else:
+            null = sided(flat(), flat()) if is_sided else poisson(flat())
     null = next((m for m in models if m.name == null.name), null)
     models = models if any(m is null for m in models) else [null] + models
     return {
@@ -281,6 +305,7 @@ def get_model_config() -> Dict[str, dict]:
         )
     )
     gratings = ["grating right", "grating left"]
+    marked = marked_models()
 
     return {
         "prey_capture_ipsi": experiment(
@@ -462,6 +487,11 @@ def get_model_config() -> Dict[str, dict]:
             + [side_gamma(sided_renewal(saturating_trials(RateKernelFactory.phototaxis_dip_exgaussian_peak()),
                                         saturating_trials(RateKernelFactory.phototaxis_contra())),
                           gains=DiscreteFamily(), trial_gain=True, time_of_day=True)],
+        ),
+        # every bout and its type: the onset changes how often fish swim and which bouts they do separately
+        "phototaxis_bouts": experiment(
+            dataset("RT", [IPSI, CONTRA], 24.0, stim=Stim.PHOTOTAXIS, trial_filters=PHOTOTAXIS_FILTER, all_bouts=True),
+            marked, null=marked[0],
         ),
         "omr_lateral": experiment(
             dataset(LATERAL_TURNS, [IPSI, CONTRA], 9.0, epoch_name=gratings),
