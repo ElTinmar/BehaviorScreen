@@ -28,7 +28,7 @@ from BehaviorScreen.point_process.inference import ModelComparator
 from BehaviorScreen.point_process.io import save_csv, save_fig
 from BehaviorScreen.point_process.point_process import PointProcess
 from BehaviorScreen.point_process.side_diagnostics import plot_side_diagnostics
-from BehaviorScreen.point_process.sided_process import CONTRA, IPSI, SIDE_NAMES, SideView, sided_base
+from BehaviorScreen.point_process.sided_process import CONTRA, IPSI, NONDIRECTIONAL, SIDE_NAMES, SideView, sided_base
 
 # (subdirectory, figure name, plot function, keyword arguments)
 DATASET_PLOTS = [
@@ -340,8 +340,9 @@ def plot_rung(
 
 
 def plot_sides(dataset: PointProcessDataset, model: PointProcess, model_dir: Path) -> None:
-    """Each side's rate surface against that side's fitted rate; side calibration by time, trial and fish."""
-    for side, side_name in SIDE_NAMES.items():
+    """Each side's rate surface against that side's fitted rate (and the other bouts', if any); side calibration by time, trial and fish."""
+    others = {NONDIRECTIONAL: "other"} if np.any(dataset.marks["laterality"] == NONDIRECTIONAL) else {}
+    for side, side_name in (SIDE_NAMES | others).items():
         events, view = replace(dataset.select(laterality=side), laterality=side), SideView(model, side, dataset)
         fig, _ = ModelPlotter.plot_histogram(dataset=events, model=view)
         save_fig(fig, model_dir, f"histogram_surface_{side_name}")

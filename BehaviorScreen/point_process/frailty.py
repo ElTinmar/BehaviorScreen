@@ -28,7 +28,7 @@ from .dataset import PointProcessDataset
 from .kernel_shapes import logit_bounded, sigmoid_bounded
 from .point_process import PointProcess, StreamTaus, thin
 from .renewal_process import ACTIVE_CELL_S, active_cells
-from .sided_process import IPSI, SidedSurvivalProcess
+from .sided_process import IPSI, SidedSurvivalProcess, type_share
 from .wrappers import Wrapper
 
 ArrayLike = Union[float, np.ndarray]
@@ -1621,7 +1621,7 @@ class SideFrailty(Frailty):
         t, m = dataset.t_centers[None, :], np.arange(dataset.num_trials)[:, None]
         p_ipsi = self.ipsi_probability(t, m)
         if hasattr(self.base_process, "turn_probability"):  # bouts of which only the turns have a side (marked_process)
-            total = total * self.base_process.turn_probability(t, m)
+            return total * type_share(self.base_process.turn_probability(t, m), p_ipsi, side)
         return total * (p_ipsi if side == IPSI else 1 - p_ipsi)
 
     def _fish_draws(

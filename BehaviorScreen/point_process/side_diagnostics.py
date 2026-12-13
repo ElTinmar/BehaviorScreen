@@ -6,8 +6,10 @@ fish side preferences, its average over them). The
 observed ipsi fraction is compared with it by time, by trial and by fish;
 the fish panel tests whether the fish differ in side bias more than the
 model allows (one D, or D with the fitted spread of side preferences).
+A model of every bout and its type (marked_process) gets the same for the
+share of bouts that are turns, which no fish effect shifts.
 """
-from typing import Dict, Tuple
+from typing import Dict, Optional, Tuple
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -49,7 +51,19 @@ def fish_count_variance(ev: Dict[str, np.ndarray], base: PointProcess, n_fish: i
     return per_fish(q * (1 - q)) @ w + expected**2 @ w - (expected @ w) ** 2
 
 
-def _plot_calibration(ax: plt.Axes, x: np.ndarray, ev: Dict[str, np.ndarray], groups: np.ndarray, xlabel: str) -> None:
+def turn_events(dataset: PointProcessDataset, model: PointProcess) -> Optional[Dict[str, np.ndarray]]:
+    """side_events for every bout being a turn ("is_ipsi": is a turn, "p_ipsi": its model probability); None for a model without bout types."""
+    base = model
+    while not hasattr(base, "turn_probability"):
+        if not hasattr(base, "base_process"):
+            return None
+        base = base.base_process
+    t, m = dataset.event_times, dataset.event_trials_idx
+    return {"time": t, "trial": m, "fish": dataset.event_fish_idx,
+            "is_ipsi": np.isin(dataset.marks["laterality"], [IPSI, CONTRA]).astype(float), "p_ipsi": base.turn_probability(t, m)}
+
+
+def _plot_calibration(ax: plt.Axes, x: np.ndarray, ev: Dict[str, np.ndarray], groups: np.ndarray, xlabel: str, what: str = "ipsi") -> None:
     n, observed, expected, var = _binned(groups, len(x), ev)
     shown = n > 0
     n, observed, expected, sd = n[shown], observed[shown], expected[shown], np.sqrt(var[shown])
@@ -58,38 +72,48 @@ def _plot_calibration(ax: plt.Axes, x: np.ndarray, ev: Dict[str, np.ndarray], gr
     ax.fill_between(x, (expected - 1.96 * sd) / n, (expected + 1.96 * sd) / n, color="crimson", alpha=0.15, lw=0)
     ax.plot(x, expected / n, color="crimson", ls="--", lw=1.3, label="model (95% band)")
     ax.plot(x, observed / n, "o", color="black", ms=3.5, label="observed")
-    ax.set(xlabel=xlabel, ylabel="ipsi fraction", ylim=(0, 1))
+    ax.set(xlabel=xlabel, ylabel=f"{what} fraction", ylim=(0, 1))
     ax.legend(fontsize=8, frameon=False)
 
 
 def plot_time_and_trial_calibration(
     ax_time: plt.Axes, ax_trial: plt.Axes, dataset: PointProcessDataset, model: PointProcess, n_time_bins: int = 30,
+    ev: Optional[Dict[str, np.ndarray]] = None, what: str = "ipsi",
 ) -> Dict[str, np.ndarray]:
-    """The observed ipsi fraction against the model's, by time in trial and by trial; the events used (side_events)."""
-    ev = side_events(dataset, model)
+    """The observed ipsi fraction (of ev's kind: side_events by default) against the model's, by time in trial and by trial; the events used."""
+    ev = side_events(dataset, model) if ev is None else ev
     edges = np.linspace(0, dataset.duration_s, n_time_bins + 1)
     _plot_calibration(ax_time, (edges[:-1] + edges[1:]) / 2, ev,
-                      np.clip(np.digitize(ev["time"], edges) - 1, 0, n_time_bins - 1), "Time in trial (s)")
-    ax_time.set(title="Side calibration by time", xlim=(0, dataset.duration_s))
-    _plot_calibration(ax_trial, np.arange(dataset.num_trials), ev, ev["trial"], "Trial")
-    ax_trial.set(title="Side calibration by trial", xlim=(-0.5, dataset.num_trials - 0.5), ylabel="")  # beside ax_time: same y
+                      np.clip(np.digitize(ev["time"], edges) - 1, 0, n_time_bins - 1), "Time in trial (s)", what)
+    ax_time.set(title=f"{what.capitalize()} calibration by time", xlim=(0, dataset.duration_s))
+    _plot_calibration(ax_trial, np.arange(dataset.num_trials), ev, ev["trial"], "Trial", what)
+    ax_trial.set(title=f"{what.capitalize()} calibration by trial", xlim=(-0.5, dataset.num_trials - 0.5), ylabel="")  # beside ax_time: same y
     return ev
 
 
-def plot_side_diagnostics(dataset: PointProcessDataset, model: PointProcess, n_time_bins: int = 30) -> plt.Figure:
-    fig, (ax_t, ax_m, ax_f) = plt.subplots(1, 3, figsize=(16, 4.6), layout="constrained")
-    ev = plot_time_and_trial_calibration(ax_t, ax_m, dataset, model, n_time_bins)
-
-    n, observed, expected, _ = _binned(ev["fish"], dataset.num_fish, ev)
-    var = fish_count_variance(ev, sided_base(model), dataset.num_fish)
+def _plot_fish(ax: plt.Axes, ev: Dict[str, np.ndarray], var: np.ndarray, n_fish: int, what: str) -> None:
+    """Each fish's observed count of ev's kind against the model's, in SDs: whether fish differ more than the model allows."""
+    n, observed, expected, _ = _binned(ev["fish"], n_fish, ev)
     shown = var > 0
     z = (observed[shown] - expected[shown]) / np.sqrt(var[shown])
     chi2 = float(np.sum(z**2))
     df = max(int(shown.sum()) - 1, 1)
-    ax_f.semilogx(n[shown], z, "o", color="black", ms=3.5, alpha=0.6)
+    ax.semilogx(n[shown], z, "o", color="black", ms=3.5, alpha=0.6)
     for level in (-1.96, 0, 1.96):
-        ax_f.axhline(level, color="crimson", ls="--" if level else "-", lw=1)
-    ax_f.set(xlabel="events per fish", ylabel="(observed − expected ipsi) / SD")
-    ax_f.set_title(f"Per-fish side bias: dispersion {chi2 / df:.2f}, p = {stats.chi2.sf(chi2, df):.3g}")
-    fig.suptitle(f"{model.name}: is each event's side as likely as the model says?", fontsize=11)
+        ax.axhline(level, color="crimson", ls="--" if level else "-", lw=1)
+    ax.set(xlabel="events per fish", ylabel=f"(observed − expected {what}) / SD")
+    ax.set_title(f"Per-fish {what} bias: dispersion {chi2 / df:.2f}, p = {stats.chi2.sf(chi2, df):.3g}")
+
+
+def plot_side_diagnostics(dataset: PointProcessDataset, model: PointProcess, n_time_bins: int = 30) -> plt.Figure:
+    turns = turn_events(dataset, model)
+    fig, axes = plt.subplots(1 if turns is None else 2, 3, figsize=(16, 4.6 if turns is None else 9.2), layout="constrained", squeeze=False)
+    ev = plot_time_and_trial_calibration(*axes[0, :2], dataset, model, n_time_bins)
+    _plot_fish(axes[0, 2], ev, fish_count_variance(ev, sided_base(model), dataset.num_fish), dataset.num_fish, "ipsi")
+    if turns is not None:
+        plot_time_and_trial_calibration(*axes[1, :2], dataset, model, n_time_bins, turns, "turn")
+        _, _, _, var = _binned(turns["fish"], dataset.num_fish, turns)
+        _plot_fish(axes[1, 2], turns, var, dataset.num_fish, "turn")
+    question = "is each bout a turn, and each turn's side, " if turns is not None else "is each event's side "
+    fig.suptitle(f"{model.name}: {question}as likely as the model says?", fontsize=11)
     return fig

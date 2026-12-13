@@ -18,8 +18,6 @@ from typing import List, Optional, Tuple, Union
 import numpy as np
 from scipy.special import expit, logit
 
-from BehaviorScreen.core import Laterality
-
 from .backend import Arrays, jnp, pad, xp
 from .dataset import PointProcessDataset
 from .frailty import log_sigmoid
@@ -27,10 +25,7 @@ from .kernel_shapes import peak_normalized_pulse
 from .point_process import PointProcess
 from .poisson_process import PoissonProcess, RateKernel, event_arrays
 from .renewal_process import RenewalKernel, RenewalProcess
-from .sided_process import CONTRA, IPSI, SidedRenewalProcess
-
-NONDIRECTIONAL = int(Laterality.NONDIRECTIONAL)
-
+from .sided_process import CONTRA, IPSI, NONDIRECTIONAL, SidedRenewalProcess, type_share
 
 class LogOdds:
     """Kernels of log odds z(t, m) (RateKernel: only evaluate is used)."""
@@ -142,12 +137,9 @@ def with_types(kernel: RateKernel, types: BoutTypes) -> RateKernel:
 
 
 def type_rate(types: BoutTypes, total: np.ndarray, dataset: PointProcessDataset, side: Optional[int]) -> np.ndarray:
-    """Rate of all bouts (None), or of one side's turns: its share of total (trial x time bin)."""
-    if side is None:
-        return total
+    """Rate of one type of bout (type_share) out of total (trial x time bin)."""
     t, m = dataset.t_centers[None, :], np.arange(dataset.num_trials)[:, None]
-    p_ipsi = types.ipsi_probability(t, m)
-    return total * types.turn_probability(t, m) * (p_ipsi if side == IPSI else 1 - p_ipsi)
+    return total * type_share(types.turn_probability(t, m), types.ipsi_probability(t, m), side)
 
 
 def draw_types(types: BoutTypes, times: np.ndarray, t_idx: int, rng: np.random.Generator, side_shift: float) -> dict:

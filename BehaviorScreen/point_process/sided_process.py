@@ -43,8 +43,13 @@ from .poisson_process import RateKernel, event_arrays, integral_arrays, trial_in
 from .renewal_process import RenewalKernel, RenewalProcess
 from .survival_process import SurvivalProcess
 
-IPSI, CONTRA = int(Laterality.IPSILATERAL), int(Laterality.CONTRALATERAL)
+IPSI, CONTRA, NONDIRECTIONAL = int(Laterality.IPSILATERAL), int(Laterality.CONTRALATERAL), int(Laterality.NONDIRECTIONAL)
 SIDE_NAMES = {IPSI: "ipsi", CONTRA: "contra"}
+
+
+def type_share(p_turn: np.ndarray, p_ipsi: np.ndarray, side: Optional[int]) -> np.ndarray:
+    """Share of all bouts of one type (marked_process): the turns to one side (IPSI, CONTRA), the other bouts (NONDIRECTIONAL) or all (None)."""
+    return {None: 1.0, NONDIRECTIONAL: 1 - p_turn, IPSI: p_turn * p_ipsi, CONTRA: p_turn * (1 - p_ipsi)}[side]
 
 
 class SidedPoissonProcess(PointProcess):
@@ -441,7 +446,7 @@ class SideView:
     def __init__(self, model: PointProcess, side: int, template: Optional[PointProcessDataset] = None) -> None:
         """template: the dataset of both sides, simulated on for models with bout history (default: the one plotted)."""
         self.model, self.side, self.template = model, side, template
-        self.name = f"{model.name} ({SIDE_NAMES[side]})"
+        self.name = f"{model.name} ({SIDE_NAMES.get(side, 'other')})"
         self.latex_formula = model.latex_formula
 
     @property
