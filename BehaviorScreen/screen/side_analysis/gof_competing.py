@@ -1,7 +1,7 @@
 """
 A rung's goodness of fit with its other bouts simulated with the events (competing.py) instead of kept from the
 data, next to its saved one: <rung>/parametric_gof_summary_competing.csv, its replicates in gof_replicates_competing/
-(resumed if interrupted), the other bouts' model in other_bouts.csv. Submitted as one job (Slurm or here, as
+(resumed if interrupted), the other bouts' model in other_bouts/ (plot_competing). Submitted as one job (Slurm or here, as
 BehaviorScreen/machines.yaml says), with the resources of the experiment's fits (fit-controls):
 
     python -m BehaviorScreen.screen.side_analysis.gof_competing control_fits/phototaxis/models/05_... [-n 100] [--local]
@@ -16,6 +16,7 @@ from BehaviorScreen.jobs import Jobs, add_local_argument
 from BehaviorScreen.point_process.competing import CompetingBouts
 from BehaviorScreen.point_process.io import save_csv
 from BehaviorScreen.screen.control_models.submit import HEAVY, LIGHT, MEMORY
+from BehaviorScreen.screen.control_models.tasks import plot_competing
 from BehaviorScreen.screen.side_analysis.expected_counts import control_dataset, load_rung
 
 
@@ -26,7 +27,7 @@ def main(data_root: Path, rung_dir: Path, n_boot: int, n_jobs: int) -> None:
     dataset = control_dataset(data_root, config)
     model.fit_result = OptimizeResult(x=model.params_, fun=model.nll(list(model.params_), dataset), success=True)
     model.competing = CompetingBouts.fit(dataset)
-    save_csv(pd.DataFrame({"parameter": model.competing.model.param_names, "value": model.competing.model.params_}), rung_dir, "other_bouts")
+    plot_competing(dataset, model.competing, rung_dir / "other_bouts")
     gof = model.parametric_gof_bootstrap(dataset, n_boot=n_boot, n_jobs=n_jobs, store=rung_dir / "gof_replicates_competing")
     save_csv(gof["summary"], rung_dir, "parametric_gof_summary_competing")
     saved = pd.read_csv(rung_dir / "parametric_gof_summary.csv").set_index("statistic")

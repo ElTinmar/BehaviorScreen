@@ -15,7 +15,7 @@ import pandas as pd
 from scipy.optimize import OptimizeResult
 
 from BehaviorScreen.core import Laterality
-from BehaviorScreen.point_process.competing import CompetingBouts
+from BehaviorScreen.point_process.competing import CompetingBouts, other_bouts_dataset
 from BehaviorScreen.point_process.dataset import DatasetPlotter, PointProcessDataset
 from BehaviorScreen.screen.loader import BehavioralDataLoader
 from BehaviorScreen.point_process.diagnostics import ModelPlotter
@@ -290,11 +290,24 @@ _COMPETING: Dict[int, CompetingBouts] = {}  # by id of the dataset
 
 
 def competing_bouts(dataset: PointProcessDataset, model_dir: Path) -> CompetingBouts:
-    """The model of dataset's other bouts, fitted once per dataset (its parameters in models/other_bouts.csv)."""
+    """The model of dataset's other bouts, fitted once per dataset, plotted in models/other_bouts (plot_competing)."""
     if id(dataset) not in _COMPETING:
         _COMPETING[id(dataset)] = competing = CompetingBouts.fit(dataset)
-        save_csv(pd.DataFrame({"parameter": competing.model.param_names, "value": competing.model.params_}), model_dir, "other_bouts")
+        plot_competing(dataset, competing, model_dir / "other_bouts")
     return _COMPETING[id(dataset)]
+
+
+def plot_competing(dataset: PointProcessDataset, competing: CompetingBouts, out_dir: Path) -> None:
+    """
+    The other bouts' model in out_dir: its parameters, rate surface and trial traces, and its diagnostics
+    without simulations (their expected rate is simulated with the events kept, as a simulation of it alone must).
+    """
+    others = other_bouts_dataset(dataset)
+    save_csv(pd.DataFrame({"parameter": competing.model.param_names, "value": competing.model.params_}), out_dir, "parameters")
+    plot_model(others, competing.model, out_dir)
+    fig, _ = competing.model.diagnose(others, run_parametric_gof=False)
+    save_fig(fig, out_dir, "diagnose")
+    plt.close("all")
 
 
 def plot_rung(
