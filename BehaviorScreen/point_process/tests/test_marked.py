@@ -56,6 +56,8 @@ def test_a_fit_recovers_the_dip_and_the_side_transient() -> None:
 def test_side_frailty_fits_on_the_turns() -> None:
     truth, dataset = simulated(np.random.default_rng(2), n_fish=20)
     wrapped = SideFrailty(model(), trial_gain=True)
+    start = np.array(wrapped.initial_guesses)
+    assert wrapped.supports_jax() and wrapped.nll(start, dataset) == pytest.approx(wrapped._nll(list(start), dataset), rel=1e-9)  # gains on all bouts: in JAX
     wrapped.fit(dataset)
     assert np.isfinite(wrapped.fit_result.fun)
     rate = wrapped.compute_expected_rate(dataset, side=IPSI)

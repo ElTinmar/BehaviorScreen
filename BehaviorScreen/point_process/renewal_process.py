@@ -700,6 +700,13 @@ class RenewalProcess(PointProcess):
         """drive_likelihood_terms in JAX (with cells, cell_drive_likelihood_terms)."""
         return (0.0, *self.jax_drive_terms(params, a, cells))
 
+    def jax_stream_terms(self, params: jnp.ndarray, a: Arrays) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+        """stream_likelihood_terms in JAX (no excitation: a gain on the whole intensity)."""
+        drive_rates, _, stream, exposure, _ = self.jax_drive_terms(params, a)
+        real = stream < exposure.size
+        n = segment_sum(real.astype(exposure.dtype), stream, exposure.size).reshape(exposure.shape)
+        return jnp.sum(jnp.where(real, jnp.log(jnp.maximum(drive_rates, 1e-300)), 0.0)), n, exposure
+
     def jax_nll(self, params: jnp.ndarray, a: Arrays) -> jnp.ndarray:
         drive_rates, burst_rates, stream, drive_exposure, burst_exposure = self.jax_drive_terms(params, a)
         log_rates = jnp.log(jnp.maximum(drive_rates + burst_rates, 1e-300))

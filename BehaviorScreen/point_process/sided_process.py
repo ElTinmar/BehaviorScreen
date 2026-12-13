@@ -364,6 +364,11 @@ class SidedRenewalProcess(PointProcess):
     def jax_drive_likelihood_terms(self, params: jnp.ndarray, a: Arrays, cells: bool = False) -> Tuple[jnp.ndarray, ...]:
         return (self._jax_side_log_likelihood(params, a), *self.ground.jax_drive_terms(params, a["ground"], cells))
 
+    def jax_stream_terms(self, params: jnp.ndarray, a: Arrays) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+        """stream_likelihood_terms in JAX (no excitation)."""
+        log_rates, n, exposure = self.ground.jax_stream_terms(params, a["ground"])
+        return log_rates + self._jax_side_log_likelihood(params, a), n, exposure
+
     def jax_nll(self, params: jnp.ndarray, a: Arrays) -> jnp.ndarray:
         return self.ground.jax_nll(params, a["ground"]) - self._jax_side_log_likelihood(params, a)
 
