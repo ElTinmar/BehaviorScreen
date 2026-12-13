@@ -2,12 +2,17 @@
 Whether a rung's surplus of simulated bouts (its goodness of fit's mean_stream_count) comes from the fit
 or from simulating freely: its expected bouts given each fish's observed bouts (fish and trial gains at
 their mean, 1, the time-of-day factor applied), against the observed, overall and by fish activity. Then
-each fish's implied gain (observed / expected) against the fitted fish gain (its atoms, if discrete).
+each fish's implied gain (observed / expected) against the fitted fish gain (its atoms, if discrete). Last, the
+same table on a dataset simulated from the rung (the data's design and other bouts): if simulated fish expect more
+bouts than real ones of the same activity, the surplus comes from the bout dynamics, not from the gains. And how
+close events come to the other bouts (not events), which a simulation keeps from the data: a real fish cannot start
+another bout right before or after an event, a simulated event can land next to a kept one.
 
     python -m BehaviorScreen.screen.side_analysis.expected_counts -d <data root> control_fits/phototaxis/models/11_...
 """
 import argparse
 from pathlib import Path
+from typing import Tuple
 
 import numpy as np
 import pandas as pd
@@ -37,6 +42,25 @@ def expected_by_fish(model: PointProcess, dataset: PointProcessDataset) -> np.nd
     return hour * drive.sum(axis=1) + burst.sum(axis=1)
 
 
+def by_activity(observed: np.ndarray, expected: np.ndarray, streams: np.ndarray) -> pd.DataFrame:
+    """Observed and expected (gain 1) bouts per stream, means over quintiles of fish by observed bouts."""
+    fish = pd.DataFrame({"observed": observed / streams, "expected": expected / streams})
+    fish["activity"] = pd.qcut(fish["observed"].rank(method="first"), 5, labels=["quietest", "2", "3", "4", "most active"])
+    table = fish.groupby("activity", observed=True)[["observed", "expected"]].mean()
+    return table.assign(ratio=table["expected"] / table["observed"]).round(3)
+
+
+def other_bout_lags(dataset: PointProcessDataset) -> Tuple[np.ndarray, np.ndarray]:
+    """Per event, the time to the stream's next other bout and since its previous one (inf if none)."""
+    after, before = [], []
+    for f, t, events in dataset.iter_streams():
+        others = dataset.other_times(f, t)
+        i = np.searchsorted(others, events)
+        after.append(np.r_[others, np.inf][i] - events)
+        before.append(events - np.r_[-np.inf, others][i])
+    return np.concatenate(after), np.concatenate(before)
+
+
 def main(data_root: Path, rung_dir: Path) -> None:
     config, model = load_rung(rung_dir)
     events = config["events"]
@@ -47,11 +71,8 @@ def main(data_root: Path, rung_dir: Path) -> None:
     streams = dataset.fish_trial_mask.sum(axis=1)
     print(f"{model.name}\n{dataset.num_fish} fish, {streams.sum()} streams")
     print(f"bouts per stream: observed {observed.sum() / streams.sum():.3f}, expected given the observed bouts {expected.sum() / streams.sum():.3f}")
-    fish = pd.DataFrame({"observed": observed / streams, "expected": expected / streams})
-    fish["activity"] = pd.qcut(fish["observed"].rank(method="first"), 5, labels=["quietest", "2", "3", "4", "most active"])
-    by_activity = fish.groupby("activity", observed=True)[["observed", "expected"]].mean()
     print("\nper stream, by fish activity (quintiles of observed bouts):")
-    print(by_activity.assign(ratio=by_activity["expected"] / by_activity["observed"]).round(3).to_string())
+    print(by_activity(observed, expected, streams).to_string())
 
     implied, gain = observed / expected, model._gain()
     fitted = gain.draw(np.random.default_rng(0), (200_000, 1)).ravel()
@@ -63,6 +84,20 @@ def main(data_root: Path, rung_dir: Path) -> None:
     summary = lambda g: np.r_[g.mean(), g.var(), np.quantile(g, q), np.mean(g < 0.25)]
     print(pd.DataFrame({"implied": summary(implied), "fitted": summary(fitted)},
                        index=["mean", "variance", *(f"{x:.0%}" for x in q), "share below 0.25"]).round(3).to_string())
+
+    simulated = model.simulate_dataset(dataset, np.random.default_rng(0))
+    sim_observed, sim_expected = simulated.event_counts_per_stream().sum(axis=1), expected_by_fish(model, simulated)
+    print(f"\nsimulated: bouts per stream {sim_observed.sum() / streams.sum():.3f}, expected given its bouts {sim_expected.sum() / streams.sum():.3f}")
+    print("per stream, by fish activity, simulated:")
+    print(by_activity(sim_observed, sim_expected, streams).to_string())
+
+    rows = {}
+    for name, d in [("observed", dataset), ("simulated", simulated)]:
+        after, before = other_bout_lags(d)
+        rows[name] = {f"next other bout within {w} s": np.mean(after < w) for w in (0.25, 0.5)} | {
+            f"previous other bout within {w} s": np.mean(before < w) for w in (0.25, 0.5)} | {"median to next other bout (s)": np.median(after)}
+    print("\nevents next to the other bouts:")
+    print(pd.DataFrame(rows).round(3).to_string())
 
 
 if __name__ == "__main__":
