@@ -1,6 +1,6 @@
 """
-Poisson counts with a multiplicative Gamma(A, A) patient effect (conjugate GLMM), Thall & Vail's epilepsy
-trial: Table 3 of arXiv:1709.06288. Patients are fish (one gain each), visits trials of unit length; the
+Thall & Vail's epilepsy trial, Table 3 of arXiv:1709.06288: Poisson counts without random effects (GLM)
+and with a multiplicative Gamma(A, A) patient effect (conjugate GLMM). Patients are fish (one gain each), visits trials of unit length; the
 likelihood depends on the counts only, so the events are placed anywhere in their visit.
 """
 import numpy as np
@@ -12,6 +12,8 @@ from BehaviorScreen.point_process.frailty import GammaMixedEffectsProcess
 from BehaviorScreen.point_process.poisson_process import PoissonProcess, RateKernel
 from .common import RDATASETS, fetch, make_dataset, report, standard_errors
 
+PUBLISHED_GLM = {"(Intercept)": (1.898, 0.043), "lbase": (0.949, 0.044), "trt": (-0.346, 0.061), "lage": (0.888, 0.116),
+                 "V4": (-0.160, 0.055), "lbase:trt": (0.562, 0.064)}
 PUBLISHED = {"(Intercept)": (1.932, 0.105), "lbase": (0.880, 0.126), "trt": (-0.282, 0.146), "lage": (0.505, 0.357),
              "V4": (-0.160, 0.055), "lbase:trt": (0.344, 0.193), "A": (3.935, 0.863)}
 
@@ -31,9 +33,12 @@ def rate(t: np.ndarray, trial: np.ndarray, beta: np.ndarray) -> np.ndarray:
 
 kernel = RateKernel(name="log-linear epilepsy", func=rate, param_names=list(PUBLISHED)[:-1], initial_guesses=[1.5, 1, 0, 0, 0, 0],
                     bounds=[(None, None)] * 6, integral_func=lambda t0, t1, trial, beta: rate(0.0 * trial, trial, beta) * (t1 - t0))
+glm = PoissonProcess(kernel).fit(dataset)
+report("GLM estimates", {k: v[0] for k, v in PUBLISHED_GLM.items()}, dict(zip(PUBLISHED_GLM, glm.params_)))
+report("GLM standard errors", {k: v[1] for k, v in PUBLISHED_GLM.items()}, dict(zip(PUBLISHED_GLM, standard_errors(glm, dataset))))
 model = GammaMixedEffectsProcess(PoissonProcess(kernel), r_init=2.0).fit(dataset)
-report("estimates", {k: v[0] for k, v in PUBLISHED.items()}, dict(zip(PUBLISHED, model.params_)))
-report("standard errors", {k: v[1] for k, v in PUBLISHED.items()}, dict(zip(PUBLISHED, standard_errors(model, dataset))))
+report("CGLMM estimates", {k: v[0] for k, v in PUBLISHED.items()}, dict(zip(PUBLISHED, model.params_)))
+report("CGLMM standard errors", {k: v[1] for k, v in PUBLISHED.items()}, dict(zip(PUBLISHED, standard_errors(model, dataset))))
 
 # The closed-form marginal likelihood (scipy) at our estimates and at the published (rounded) ones
 y, Y = epil.y.to_numpy(), np.bincount(patient, epil.y)
