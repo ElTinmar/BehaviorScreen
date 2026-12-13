@@ -9,7 +9,7 @@ from scipy.integrate import trapezoid
 
 from .backend import Arrays, jnp, pad, padded, segment_sum, xp
 from .dataset import PointProcessDataset
-from .point_process import PointProcess, thin
+from .point_process import CompetingStream, PointProcess, thin, thin_competing
 from .kernel_shapes import peak_normalized_pulse
 from .lag_kernel import LagKernel
 from .poisson_process import RateKernel
@@ -819,16 +819,18 @@ class RenewalProcess(PointProcess):
 
     def simulate_stream(
         self, dataset: PointProcessDataset, t_idx: int, gain: Union[float, np.ndarray], rng: np.random.Generator,
-        others: Optional[np.ndarray] = None,
+        others: Optional[Union[np.ndarray, CompetingStream]] = None,
     ) -> np.ndarray:
         """
         Thinning of renewal * (gain * kernel + excitation), the last bout being the
         last simulated event or the last of `others` (the stream's observed bouts
         that are not events), whichever is later; the last event, the last simulated one.
+        others a CompetingStream: the other bouts simulated with the events (competing.py).
         gain: one number, or one per cell of ACTIVE_CELL_S (a within-trial state's path).
         """
         gain_at = (lambda t: gain) if np.ndim(gain) == 0 else (lambda t: gain[np.clip((t / ACTIVE_CELL_S).astype(int), 0, len(gain) - 1)])
-        others = np.empty(0) if others is None else np.sort(others)
+        competitor = others if isinstance(others, CompetingStream) else None
+        kept = np.empty(0) if others is None or competitor is not None else np.sort(others)
         params_base, params_renewal, params_excitation = self._split(self.params_)
         lags = np.arange(0.0, dataset.duration_s + self.integration_dt, self.integration_dt)
         upper = (
@@ -839,6 +841,7 @@ class RenewalProcess(PointProcess):
         )
 
         def intensity(t: np.ndarray, events: List[float]) -> np.ndarray:
+            others = kept if competitor is None else np.asarray(competitor.times)
             k = np.searchsorted(others, t)
             last_other = np.where(k > 0, others[np.maximum(k - 1, 0)] if len(others) else -np.inf, -np.inf)
             last_bout = np.maximum(events[-1] if events else -np.inf, last_other)
@@ -851,4 +854,6 @@ class RenewalProcess(PointProcess):
                 rate[prior] = rate[prior] * self.renewal_kernel.evaluate(t[prior] - last_bout[prior], params_renewal)
             return rate
 
+        if competitor is not None:
+            return thin_competing(intensity, upper, competitor, dataset.duration_s, rng)
         return thin(intensity, lambda t, events: upper, dataset.duration_s, rng)

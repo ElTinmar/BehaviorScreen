@@ -15,6 +15,7 @@ import pandas as pd
 from scipy.optimize import OptimizeResult
 
 from BehaviorScreen.core import Laterality
+from BehaviorScreen.point_process.competing import CompetingBouts
 from BehaviorScreen.point_process.dataset import DatasetPlotter, PointProcessDataset
 from BehaviorScreen.screen.loader import BehavioralDataLoader
 from BehaviorScreen.point_process.diagnostics import ModelPlotter
@@ -285,16 +286,30 @@ def save_rung_index(models: list, model_dir: Path) -> None:
                            "model": [m.name for m in models]}), model_dir, "rung_index")
 
 
+_COMPETING: Dict[int, CompetingBouts] = {}  # by id of the dataset
+
+
+def competing_bouts(dataset: PointProcessDataset, model_dir: Path) -> CompetingBouts:
+    """The model of dataset's other bouts, fitted once per dataset (its parameters in models/other_bouts.csv)."""
+    if id(dataset) not in _COMPETING:
+        _COMPETING[id(dataset)] = competing = CompetingBouts.fit(dataset)
+        save_csv(pd.DataFrame({"parameter": competing.model.param_names, "value": competing.model.params_}), model_dir, "other_bouts")
+    return _COMPETING[id(dataset)]
+
+
 def plot_rung(
     index: int, model: PointProcess, dataset: PointProcessDataset, model_dir: Path, n_jobs: int = -1, replicates: Replicates = Replicates(),
 ) -> None:
     """
     In models/<rung_folder>: plot_model and the goodness-of-fit dashboard against
     simulate-and-refit replicates (saved in gof_replicates as they are done), with
-    its check table and replicate statistics. A failure is reported, not raised: the fits go on.
+    its check table and replicate statistics; a model with history simulates the other
+    bouts with its events (competing_bouts). A failure is reported, not raised: the fits go on.
     """
     out_dir = model_dir / rung_folder(index, model)
     try:
+        if model.uses_history:
+            model.competing = competing_bouts(dataset, model_dir)
         plot_model(dataset, model, out_dir)
         store = replicates.store(out_dir / "gof_replicates")
         fig, diagnosis = model.diagnose(dataset, gof_n_boot=replicates.gof, gof_n_jobs=n_jobs, gof_store=store)

@@ -1,4 +1,5 @@
 """PointProcess: parameters, likelihood interface, compensator and simulation."""
+from dataclasses import dataclass, field
 from typing import Any, Callable, ClassVar, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -12,6 +13,20 @@ from .gof import GOFMixin
 from .inference import InferenceMixin
 
 StreamTaus = Dict[Tuple[int, int], List[Tuple[float, bool]]]
+
+
+@dataclass
+class CompetingStream:
+    """One stream's other bouts while they are simulated: rate (its gains included), recovery, the bouts so far."""
+
+    rate: float
+    recovery: Callable[[np.ndarray], np.ndarray]
+    upper: float
+    times: List[float] = field(default_factory=list)
+
+    def intensity(self, t: np.ndarray, last_event: float) -> np.ndarray:
+        last = max(last_event, self.times[-1] if self.times else -np.inf)
+        return self.rate * (self.recovery(t - last) if np.isfinite(last) else np.ones(len(t)))
 
 
 def thin(
@@ -55,10 +70,38 @@ def thin(
     return np.array(events)
 
 
+def thin_competing(
+    intensity: Callable[[np.ndarray, List[float]], np.ndarray], upper: float, competitor: CompetingStream, duration_s: float,
+    rng: np.random.Generator, batch: int = 64,
+) -> np.ndarray:
+    """
+    Ogata thinning of the events and the competitor's bouts together, at their summed rates: each accepted
+    candidate is an event or a competing bout in proportion to their rates there (both recover from it).
+    intensity(times, events so far) reads competitor.times as the other bouts. Returns the events.
+    """
+    events: List[float] = []
+    t, bound = 0.0, upper + competitor.upper
+    while True:
+        candidates = t + np.cumsum(rng.exponential(1.0 / bound, batch))
+        candidates = candidates[candidates < duration_s]
+        if not len(candidates):
+            return np.asarray(events)
+        own = intensity(candidates, events)
+        u = rng.uniform(size=len(candidates)) * bound
+        accepted = np.flatnonzero(u <= own + competitor.intensity(candidates, events[-1] if events else -np.inf))
+        if not len(accepted):
+            t = float(candidates[-1])
+            continue
+        i = accepted[0]
+        t = float(candidates[i])
+        (events if u[i] <= own[i] else competitor.times).append(t)
+
+
 class PointProcess(InferenceMixin, GOFMixin, DiagnosticsMixin):
     # Headroom on a grid maximum used as the thinning upper bound: the
     # continuous maximum can lie between grid points.
     _THINNING_SAFETY_MARGIN: ClassVar[float] = 1.1
+    competing: Any = None  # a CompetingBouts (competing.py): a simulation draws the other bouts with the events
 
     def __init__(self, integration_dt: float = 0.02) -> None:
         self.name: str = ""
@@ -233,22 +276,28 @@ class PointProcess(InferenceMixin, GOFMixin, DiagnosticsMixin):
         (fish, trials, mask, duration): one gain per fish shared by its
         trials, history reset in every trial. A marked process's streams come
         as (times, marks) and keep their marks. The template's other bouts (not
-        events) are kept as they are, around the simulated events, as history.
+        events) are kept as they are, around the simulated events, as history; with competing (a CompetingBouts,
+        competing.py), simulated with the events instead.
         latent: dependence between the fish's gains (_fish_gains); None: independent.
         gains: each fish's gain (own_gains), instead of drawn from the model's distribution.
         """
         self._require_fitted()
         rng = rng or np.random.default_rng()
         draws = self._fish_draws(template.num_fish, rng, template, latent, gains)
-        others = lambda f_idx, t_idx: {"others": template.other_times(f_idx, t_idx)} if self.uses_history else {}
+        competing = self.competing if self.uses_history else None
+        other_gains = None if competing is None else competing.fish_gains(template.num_fish, rng)
+        others: Dict[Tuple[int, int], Any] = {
+            (f_idx, t_idx): template.other_times(f_idx, t_idx) if competing is None else competing.stream(other_gains[f_idx], rng)
+            for f_idx, t_idx, _ in template.iter_streams()
+        } if self.uses_history else {}
 
         streams = [
-            (f_idx, t_idx, self.simulate_stream(template, t_idx, draws[f_idx], rng, **others(f_idx, t_idx)))
+            (f_idx, t_idx, self.simulate_stream(template, t_idx, draws[f_idx], rng, **({"others": others[f_idx, t_idx]} if others else {})))
             for f_idx, t_idx, _ in template.iter_streams()
         ]
         marks = [ev[1] for _, _, ev in streams if isinstance(ev, tuple)]
         streams = [(f, t, ev[0] if isinstance(ev, tuple) else ev) for f, t, ev in streams]
-        return PointProcessDataset(
+        simulated = PointProcessDataset(
             event_times=np.concatenate([[]] + [ev for _, _, ev in streams]).astype(float),
             event_trials_idx=np.concatenate([[]] + [np.full(len(ev), t) for _, t, ev in streams]).astype(int),
             event_fish_idx=np.concatenate([[]] + [np.full(len(ev), f) for f, _, ev in streams]).astype(int),
@@ -260,7 +309,10 @@ class PointProcess(InferenceMixin, GOFMixin, DiagnosticsMixin):
             duration_s=template.duration_s,
             binning_dt=template.binning_dt,
             marks={key: np.concatenate([m[key] for m in marks]) for key in (marks[0] if marks else {})},
-        ).with_history_from(template)
+        )
+        if competing is None:
+            return simulated.with_history_from(template)
+        return simulated.with_other_bouts({key: np.asarray(stream.times) for key, stream in others.items()})
 
     def stream_compensator_profile(
         self, t_ev: np.ndarray, trial: float, duration_s: float, history: Optional[np.ndarray] = None

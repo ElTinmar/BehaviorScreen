@@ -124,7 +124,11 @@ class PointProcessDataset:
         """This dataset (simulated with template's design) with template's other bouts around its own events as history."""
         if template.history is None:
             return self
-        streams = [(f, t, np.concatenate([template.other_times(f, t), ev])) for f, t, ev in self.iter_streams()]
+        return self.with_other_bouts({(f, t): template.other_times(f, t) for f, t, _ in self.iter_streams()})
+
+    def with_other_bouts(self, others: Dict[Tuple[int, int], np.ndarray]) -> "PointProcessDataset":
+        """This dataset with others (its bouts that are not events, by stream) around its own events as history."""
+        streams = [(f, t, np.concatenate([others[f, t], ev])) for f, t, ev in self.iter_streams()]
         history = PointProcessDataset(
             event_times=np.concatenate([[]] + [ev for _, _, ev in streams]).astype(float),
             event_trials_idx=np.concatenate([[]] + [np.full(len(ev), t) for _, t, ev in streams]).astype(int),
