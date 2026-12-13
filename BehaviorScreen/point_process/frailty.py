@@ -1,8 +1,8 @@
 """
 Per-fish gains g_f with E[g_f] = 1, integrated out of the likelihood.
 
-A gain distribution (GammaGain, ZeroInflatedGain, LognormalGain) holds the math; a
-family (GammaFamily, ZeroInflatedFamily, LognormalFamily) maps the trailing fit
+A gain distribution (GammaGain, ZeroInflatedGain, LognormalGain, DiscreteGain) holds the math; a
+family (GammaFamily, ZeroInflatedFamily, LognormalFamily, DiscreteFamily) maps the trailing fit
 parameters to one.
 Frailty multiplies the whole intensity (closed form); BaselineFrailty
 multiplies only the baseline of a Hawkes process (quadrature), so the
@@ -392,6 +392,59 @@ class LognormalGain:
         return 1 / np.expm1(self.sigma**2)
 
 
+@dataclass(frozen=True)
+class DiscreteGain:
+    """
+    g = gains[k] with probability exp(log_weights[k]), E[g] = 1: a gain distribution of any shape (a few atoms, as the
+    nonparametric maximum likelihood estimate of a mixing distribution is), every integral over g an exact sum.
+    """
+
+    gains: np.ndarray
+    log_weights: np.ndarray
+
+    def _log_terms(self, N: ArrayLike, S: ArrayLike) -> np.ndarray:
+        """log w_k g_k^N e^(-g_k S), atoms last."""
+        return self.log_weights + np.multiply.outer(N, np.log(self.gains)) - np.multiply.outer(S, self.gains)
+
+    def log_marginal(self, N: ArrayLike, S: ArrayLike) -> np.ndarray:
+        return logsumexp(self._log_terms(N, S), axis=-1)
+
+    def tau(self, N: float, S_prev: float, S_abs: float) -> float:
+        return float(logsumexp(self._log_terms(N, S_prev)) - logsumexp(self._log_terms(N, S_abs)))
+
+    def posterior(self, N: np.ndarray, S: np.ndarray) -> Dict[str, np.ndarray]:
+        return {"estimated_gain": np.exp(logsumexp(self._log_terms(N + 1, S), axis=-1) - self.log_marginal(N, S))}
+
+    def evidence_by_fish(
+        self, base_rates: np.ndarray, history_rates: np.ndarray, fish: np.ndarray, S: np.ndarray, n_nodes: int
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """GammaGain.evidence_by_fish's log evidence and posterior mean gain per fish: a sum over the atoms."""
+        logs = np.log(np.maximum(np.multiply.outer(base_rates, self.gains) + history_rates[:, None], 1e-300))
+        log_terms = self.log_weights - np.multiply.outer(S, self.gains)
+        np.add.at(log_terms, fish, logs)
+        log_z = logsumexp(log_terms, axis=1)
+        return log_z, np.exp(logsumexp(log_terms + np.log(self.gains), axis=1) - log_z)
+
+    def evidence(self, base_rates: np.ndarray, history_rates: np.ndarray, S: float, n_nodes: int) -> Tuple[float, float]:
+        log_z, mean = self.evidence_by_fish(base_rates, history_rates, np.zeros(len(base_rates), dtype=int), np.array([S]), n_nodes)
+        return float(log_z[0]), float(mean[0])
+
+    def survival(self, Lambda: np.ndarray) -> np.ndarray:
+        return np.exp(self.log_marginal(0.0, Lambda))
+
+    def log_nodes(self, n_events: float, exposure: float) -> Tuple[np.ndarray, np.ndarray]:
+        """The atoms and their log weights: exact for any integrand."""
+        return self.gains, self.log_weights
+
+    def draw(self, rng: np.random.Generator, size: Tuple[int, int]) -> np.ndarray:
+        return rng.choice(self.gains, size=size, p=np.exp(self.log_weights - logsumexp(self.log_weights)))
+
+    @property
+    def dispersion(self) -> float:
+        """The Gamma shape with the same variance, 1 / Var(g)."""
+        return 1 / max(float(np.exp(logsumexp(self.log_weights + 2 * np.log(self.gains)))) - 1.0, 1e-12)
+
+
 class GammaFamily:
     prefix, word = "", "Gamma"
     latex = r"g_f\sim\Gamma(r,r)"
@@ -460,7 +513,29 @@ class LognormalFamily:
         return LognormalGain(float(tail[0]))
 
 
-GainFamily = Union[GammaFamily, ZeroInflatedFamily, LognormalFamily]
+class DiscreteFamily:
+    """
+    A fish gain on n_atoms atoms: their log gains ('log_g<k>') and the logits of their weights ('z_w<k>', the first
+    atom's fixed at 0), rescaled to E[g] = 1. Needs a trial gain or a gain on a driven rate, and no ceiling,
+    engagement or active state.
+    """
+
+    prefix, word = "", "Discrete"
+    latex = r"g_f\sim\sum_k w_k\,\delta_{g_k},\ \sum_k w_k g_k = 1"
+
+    def __init__(self, n_atoms: int = 6) -> None:
+        self.n_atoms, self.constants, self.suffix = n_atoms, (n_atoms,), f" ({n_atoms} atoms)"
+        self.param_names = [f"log_g{k}" for k in range(n_atoms)] + [f"z_w{k}" for k in range(1, n_atoms)]
+        self.initial_guesses = list(np.linspace(-2.0, 1.0, n_atoms)) + [0.0] * (n_atoms - 1)  # atoms from 0.14 to 2.7
+        self.bounds: List[Tuple[Optional[float], Optional[float]]] = [(-8.0, 3.0)] * n_atoms + [(-15.0, 15.0)] * (n_atoms - 1)
+
+    def __call__(self, tail: List[float]) -> DiscreteGain:
+        log_g, z = np.asarray(tail[: self.n_atoms], dtype=float), np.r_[0.0, np.asarray(tail[self.n_atoms : 2 * self.n_atoms - 1], dtype=float)]
+        log_w = z - logsumexp(z)
+        return DiscreteGain(np.exp(log_g - logsumexp(log_w + log_g)), log_w)
+
+
+GainFamily = Union[GammaFamily, ZeroInflatedFamily, LognormalFamily, DiscreteFamily]
 
 
 class _GainWrapper(Wrapper):
@@ -477,7 +552,7 @@ class _GainWrapper(Wrapper):
     def _base_params(self, params: List[float]) -> List[float]:
         return list(params[: self._n_base])
 
-    def _gain(self, params: Optional[List[float]] = None) -> Union[GammaGain, ZeroInflatedGain, LognormalGain]:
+    def _gain(self, params: Optional[List[float]] = None) -> Union[GammaGain, ZeroInflatedGain, LognormalGain, DiscreteGain]:
         if params is None:
             self._require_fitted()
             params = self.params_
@@ -555,6 +630,8 @@ class Frailty(_GainWrapper):
             raise ValueError("a ceiling needs a trial gain and a Gamma or lognormal fish gain, and time_of_day only on a driven rate")
         if isinstance(gains, LognormalFamily) and not (base_process.gain_scales_drive_only or trial_gain):
             raise ValueError("lognormal fish gains need a gain on a driven rate (renewal bases) or a trial gain")
+        if isinstance(gains, DiscreteFamily) and (ceiling or engagement or active_state):
+            raise ValueError("a discrete fish gain cannot have a ceiling, engagement or an active state")
         if isinstance(gains, ZeroInflatedFamily) and trial_gain and not base_process.gain_scales_drive_only:
             raise ValueError("a zero-inflated fish gain with a trial gain needs a gain on a driven rate (renewal bases)")
         self.trial_gain, self.time_of_day, self.ceiling, self.engagement, self.active_state = trial_gain, time_of_day, ceiling, engagement, active_state
@@ -611,8 +688,11 @@ class Frailty(_GainWrapper):
     def starts_from(self) -> Optional[str]:
         """
         With a ceiling or engagement, or else time_of_day: the same model without it, whose fit a ladder starts this one
-        from (their parameters at their guesses, or beta_hour = 0); with an active state, the same model with a trial gain.
+        from (their parameters at their guesses, or beta_hour = 0); with an active state, the same model with a trial gain;
+        with a discrete fish gain, the same model with a Gamma one.
         """
+        if isinstance(self.gains, DiscreteFamily):
+            return self.name.replace("Discrete", "Gamma", 1).removesuffix(self.gains.suffix)
         if self.ceiling or self.engagement:
             return self.name.replace("+Ceiling", "").replace("+Engagement", "")
         if self.active_state:  # the same model with a trial gain in its place
@@ -710,14 +790,22 @@ class Frailty(_GainWrapper):
         """The fish gain's prior in log g, in JAX."""
         if isinstance(self.gains, LognormalFamily):
             return gains_jax.GainPrior("lognormal", params[self._n_base])
+        if isinstance(self.gains, DiscreteFamily):
+            return gains_jax.GainPrior("discrete", *self._jax_discrete(params))
         if isinstance(self.gains, ZeroInflatedFamily):
             pi, c, shape, rate = self._jax_zero_inflated(params)
             return gains_jax.GainPrior("gamma", shape, rate, (pi, c))
         r = jnp.maximum(params[self._n_base], 1e-8)
         return gains_jax.GainPrior("gamma", r, r)
 
+    def _jax_discrete(self, params: jnp.ndarray) -> Tuple[jnp.ndarray, jnp.ndarray]:
+        """DiscreteFamily in JAX: the atoms' log gains (mean 1) and log weights."""
+        return gains_jax.discrete_atoms(params[self._n_base : self._n_base + 2 * self.gains.n_atoms - 1], self.gains.n_atoms)
+
     def _jax_log_marginal(self, params: jnp.ndarray, N: jnp.ndarray, S: jnp.ndarray) -> jnp.ndarray:
         """The gain family's log marginal per fish of N events and S expected events (gain 1)."""
+        if isinstance(self.gains, DiscreteFamily):
+            return gains_jax.log_discrete_marginal(N, S, *self._jax_discrete(params))
         if isinstance(self.gains, GammaFamily):
             r = jnp.maximum(params[self._n_base], 1e-8)
             return gains_jax.log_gamma_marginal(N, S, r, r)
@@ -792,6 +880,9 @@ class Frailty(_GainWrapper):
                 drive_rates, burst_rates, stream, a["position"], a["max_events"], drive_exposure, a["mask"],
                 self._jax_prior(params), params[self._trial_idx], jnp.asarray(self._gain_nodes), jnp.asarray(self._gain_log_weights),
             )
+        elif isinstance(self.gains, DiscreteFamily):
+            log_z = gains_jax.discrete_gain_evidence_by_fish(drive_rates, burst_rates, stream // a["num_trials"], drive_exposure.sum(axis=1),
+                                                             *self._jax_discrete(params))
         elif isinstance(self.gains, GammaFamily):
             log_z = gains_jax.gamma_gain_evidence_by_fish(drive_rates, burst_rates, stream // a["num_trials"], drive_exposure.sum(axis=1), r, r)
         else:
@@ -1149,13 +1240,17 @@ def log_nested_gamma_marginal(
     and expected events (g = h = 1) per stream, fish x trial; mask: recorded streams.
     h in closed form; v = log g by Gauss-Hermite quadrature centred on the
     (log-concave) integrand's mode and scaled to its curvature. Also returns the
-    modes, where the next call's Newton starts.
+    modes, where the next call's Newton starts. A discrete gain: the sum over its atoms.
     """
+    w, N = (n + a) * mask, (n * mask).sum(axis=1)
+    constant = (mask * (a * np.log(a) - gammaln(a) + gammaln(n + a))).sum(axis=1)
+    if isinstance(gain, DiscreteGain):
+        v = np.broadcast_to(np.log(gain.gains), (len(N), len(gain.gains)))
+        log_integrand = N[:, None] * v + gain.log_weights - np.einsum("ft,ftk->fk", w, np.log(a + S[:, :, None] * np.exp(v)[:, None, :]))
+        return logsumexp(log_integrand, axis=1) + constant, mode
     mode, sd = _log_gain_mode(n, S, mask, gain, a, mode)
     v = mode[:, None] + sd[:, None] * nodes
-    w, N = (n + a) * mask, (n * mask).sum(axis=1)
     log_integrand = N[:, None] * v + gain.log_prior(v) - np.einsum("ft,ftk->fk", w, np.log(a + S[:, :, None] * np.exp(v)[:, None, :]))
-    constant = (mask * (a * np.log(a) - gammaln(a) + gammaln(n + a))).sum(axis=1)
     log_integral = logsumexp(log_weights + log_integrand + nodes**2 / 2, axis=1) + np.log(sd) + 0.5 * np.log(2 * np.pi)
     return log_integral + constant, mode
 
@@ -1241,7 +1336,7 @@ def _nested_drive_integrand(
     """
     log_nested_drive_marginal's pieces: log P_k (a)_k per stream, k, log x (streams x nodes), the log of each node's
     term of the integral per fish (fish x nodes), the modes. A zero-inflated gain: its responders' nodes, weighted
-    1 - pi, then one at g = c, weighted pi.
+    1 - pi, then one at g = c, weighted pi. A discrete gain: its atoms, weighted as they are.
     """
     responder = gain.responder if isinstance(gain, ZeroInflatedGain) else gain
     n_fish, n_trials = S.shape
@@ -1250,9 +1345,12 @@ def _nested_drive_integrand(
     k = np.arange(pmf.shape[1])
     with np.errstate(divide="ignore"):
         log_coef = np.log(pmf) + gammaln(a + k) - gammaln(a)  # P_k (a)_k
-    mode, sd = _drive_gain_mode(drive_rates, burst_rates, stream, S, mask, responder, a, mode)
-    v = mode[:, None] + sd[:, None] * nodes  # fish x nodes
-    log_measure = log_weights + nodes**2 / 2 + np.log(sd)[:, None] + 0.5 * np.log(2 * np.pi) + responder.log_prior(v)
+    if isinstance(gain, DiscreteGain):
+        v, log_measure = (np.broadcast_to(x, (n_fish, len(gain.gains))) for x in (np.log(gain.gains), gain.log_weights))
+    else:
+        mode, sd = _drive_gain_mode(drive_rates, burst_rates, stream, S, mask, responder, a, mode)
+        v = mode[:, None] + sd[:, None] * nodes  # fish x nodes
+        log_measure = log_weights + nodes**2 / 2 + np.log(sd)[:, None] + 0.5 * np.log(2 * np.pi) + responder.log_prior(v)
     if isinstance(gain, ZeroInflatedGain):
         v = np.hstack([v, np.full((n_fish, 1), np.log(max(gain.c, 1e-300)))])
         log_measure = np.hstack([np.log(max(1 - gain.pi, 1e-300)) + log_measure, np.full((n_fish, 1), np.log(max(gain.pi, 1e-300)))])

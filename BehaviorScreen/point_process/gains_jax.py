@@ -131,10 +131,31 @@ def poisson_binomial(p: jnp.ndarray, stream: jnp.ndarray, position: jnp.ndarray,
     return jax.lax.scan(jax.checkpoint(add_block), pmf0, q.T.reshape(-1, POISSON_BINOMIAL_BLOCK, n_streams))[0]
 
 
+def discrete_atoms(tail: jnp.ndarray, n_atoms: int) -> Tuple[jnp.ndarray, jnp.ndarray]:
+    """frailty.DiscreteFamily: the atoms' log gains, rescaled to E[g] = 1, and their log weights (the first atom's logit 0)."""
+    z = jnp.concatenate([jnp.zeros(1), tail[n_atoms:]])
+    log_w = z - jax.scipy.special.logsumexp(z)
+    return tail[:n_atoms] - jax.scipy.special.logsumexp(log_w + tail[:n_atoms]), log_w
+
+
+def log_discrete_marginal(N: jnp.ndarray, S: jnp.ndarray, log_g: jnp.ndarray, log_w: jnp.ndarray) -> jnp.ndarray:
+    """DiscreteGain.log_marginal."""
+    return jax.scipy.special.logsumexp(log_w + N[:, None] * log_g - S[:, None] * jnp.exp(log_g), axis=1)
+
+
+def discrete_gain_evidence_by_fish(
+    base_rates: jnp.ndarray, history_rates: jnp.ndarray, fish: jnp.ndarray, exposure: jnp.ndarray, log_g: jnp.ndarray, log_w: jnp.ndarray,
+) -> jnp.ndarray:
+    """DiscreteGain.evidence_by_fish: log Z per fish."""
+    logs = jnp.log(jnp.maximum(base_rates[:, None] * jnp.exp(log_g) + history_rates[:, None], 1e-300))
+    return jax.scipy.special.logsumexp(log_w - exposure[:, None] * jnp.exp(log_g) + segment_sum(logs, fish, exposure.shape[0]), axis=1)
+
+
 class GainPrior(NamedTuple):
     """
     The fish gain's prior in v = log g: 'gamma' (g ~ Gamma(theta, rate)) or 'lognormal' (v ~ N(-theta^2/2, theta^2));
     point = (pi, c): that prior for a share 1 - pi of the fish only, the others at g = c (a zero-inflated gain).
+    'discrete': atoms at log gains theta with log weights rate, the integrals sums over them.
     """
 
     kind: str
@@ -203,9 +224,12 @@ def log_nested_drive_marginal(
     pmf = poisson_binomial(drive_rates / total, stream, position, S.size, max_events)
     k = jnp.arange(max_events + 1)
     log_coef = jnp.where(pmf > 0, jnp.log(jnp.where(pmf > 0, pmf, 1.0)), -jnp.inf) + gammaln(a + k) - gammaln(a)
-    mode, sd = _drive_mode(drive_rates, burst_rates, stream, S, mask, prior, a)
-    v = mode[:, None] + sd[:, None] * nodes
-    log_measure = log_weights + nodes**2 / 2 + jnp.log(sd)[:, None] + 0.5 * jnp.log(2 * jnp.pi) + prior.log_density(v)
+    if prior.kind == "discrete":
+        v, log_measure = (jnp.broadcast_to(x, (n_fish, x.shape[0])) for x in (prior.theta, prior.rate))
+    else:
+        mode, sd = _drive_mode(drive_rates, burst_rates, stream, S, mask, prior, a)
+        v = mode[:, None] + sd[:, None] * nodes
+        log_measure = log_weights + nodes**2 / 2 + jnp.log(sd)[:, None] + 0.5 * jnp.log(2 * jnp.pi) + prior.log_density(v)
     if prior.point is not None:
         pi, c = prior.point
         v = jnp.hstack([v, jnp.full((n_fish, 1), jnp.log(jnp.maximum(c, 1e-300)))])
@@ -234,6 +258,10 @@ def log_zero_inflated_marginal(N: jnp.ndarray, S: jnp.ndarray, pi: jnp.ndarray, 
 def log_nested_gamma_marginal(n: jnp.ndarray, S: jnp.ndarray, mask: jnp.ndarray, prior: GainPrior, a: jnp.ndarray,
                               nodes: jnp.ndarray, log_weights: jnp.ndarray) -> jnp.ndarray:
     """frailty.log_nested_gamma_marginal: per fish, a gain g ~ prior and a trial gain h ~ Gamma(a, a) on the whole intensity."""
+    if prior.kind == "discrete":
+        w, N = (n + a) * mask, (n * mask).sum(axis=1)
+        log_terms = prior.rate + N[:, None] * prior.theta - jnp.einsum("ft,ftk->fk", w, jnp.log(a + S[:, :, None] * jnp.exp(prior.theta)))
+        return jax.scipy.special.logsumexp(log_terms, axis=1) + (mask * (a * jnp.log(a) - gammaln(a) + gammaln(n + a))).sum(axis=1)
     n0, S0, mask0, a0 = (jax.lax.stop_gradient(x) for x in (n, S, mask, a))
     mode, sd = _log_gain_mode(n0, S0, mask0, prior.frozen(), a0, jnp.zeros(n.shape[0]))
     v = mode[:, None] + sd[:, None] * nodes

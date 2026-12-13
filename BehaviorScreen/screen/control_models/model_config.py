@@ -9,6 +9,7 @@ from BehaviorScreen.point_process.frailty import (
     GammaMixedEffectsProcess,
     SideFrailty,
     LognormalFamily,
+    DiscreteFamily,
     ZeroInflatedFamily,
     ZeroInflatedGammaMixedEffectsProcess,
 )
@@ -456,7 +457,11 @@ def get_model_config() -> Dict[str, dict]:
                                         saturating_trials(RateKernelFactory.phototaxis_contra())), trial_gain=True, time_of_day=True, engagement=True)]
             # rung 11 with an active state within trials in place of the trial gain: bouts in episodes
             + [side_gamma(sided_renewal(saturating_trials(RateKernelFactory.phototaxis_dip_exgaussian_peak()),
-                                        saturating_trials(RateKernelFactory.phototaxis_contra())), time_of_day=True, active_state=True)],
+                                        saturating_trials(RateKernelFactory.phototaxis_contra())), time_of_day=True, active_state=True)]
+            # rung 11 with a fish gain of any shape (a few atoms): the Gamma has the quiet fish's lower tail but too heavy an upper one
+            + [side_gamma(sided_renewal(saturating_trials(RateKernelFactory.phototaxis_dip_exgaussian_peak()),
+                                        saturating_trials(RateKernelFactory.phototaxis_contra())),
+                          gains=DiscreteFamily(), trial_gain=True, time_of_day=True)],
         ),
         "omr_lateral": experiment(
             dataset(LATERAL_TURNS, [IPSI, CONTRA], 9.0, epoch_name=gratings),
