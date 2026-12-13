@@ -17,8 +17,9 @@ from .renewal_process import RenewalKernelFactory, RenewalProcess
 
 
 def other_bouts_dataset(dataset: PointProcessDataset) -> PointProcessDataset:
-    """dataset's other bouts as the events, with the same history (every bout)."""
-    streams = [(f, t, dataset.other_times(f, t)) for f, t, _ in dataset.iter_streams()]
+    """dataset's other bouts in the window as the events, with the same history (every bout, the last before the window too)."""
+    within = lambda times: times[(times >= 0) & (times < dataset.duration_s)]
+    streams = [(f, t, within(dataset.other_times(f, t))) for f, t, _ in dataset.iter_streams()]
     return PointProcessDataset(
         event_times=np.concatenate([[]] + [ev for _, _, ev in streams]).astype(float),
         event_trials_idx=np.concatenate([[]] + [np.full(len(ev), t) for _, t, ev in streams]).astype(int),
@@ -44,10 +45,11 @@ class CompetingBouts:
     def fish_gains(self, num_fish: int, rng: np.random.Generator) -> np.ndarray:
         return self.model._fish_gains(num_fish, rng)
 
-    def stream(self, fish_gain: float, rng: np.random.Generator) -> CompetingStream:
+    def stream(self, fish_gain: float, rng: np.random.Generator, before: np.ndarray) -> CompetingStream:
+        """One stream's, from its bouts before the window (kept: the recovery at its start)."""
         base = self.model.base_process
         rate_params, recovery_params, _ = base._split(self.model._base_params(self.model.params_))
         r_trial = self.model.param_dict_["r_trial"]
         rate = rate_params[0] * fish_gain * rng.gamma(r_trial, 1 / r_trial)
         recovery = lambda lag: np.asarray(base.renewal_kernel.evaluate(lag, recovery_params))
-        return CompetingStream(rate, recovery, rate * max(1.0, float(np.max(recovery(np.linspace(0.0, 30.0, 3001))))))
+        return CompetingStream(rate, recovery, rate * max(1.0, float(np.max(recovery(np.linspace(0.0, 30.0, 3001))))), list(np.sort(before)))

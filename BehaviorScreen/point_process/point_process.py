@@ -286,10 +286,13 @@ class PointProcess(InferenceMixin, GOFMixin, DiagnosticsMixin):
         draws = self._fish_draws(template.num_fish, rng, template, latent, gains)
         competing = self.competing if self.uses_history else None
         other_gains = None if competing is None else competing.fish_gains(template.num_fish, rng)
-        others: Dict[Tuple[int, int], Any] = {
-            (f_idx, t_idx): template.other_times(f_idx, t_idx) if competing is None else competing.stream(other_gains[f_idx], rng)
-            for f_idx, t_idx, _ in template.iter_streams()
-        } if self.uses_history else {}
+
+        def other_bouts(f_idx: int, t_idx: int) -> Any:
+            """The stream's other bouts, kept; with competing, to simulate (those before the window kept)."""
+            kept = template.other_times(f_idx, t_idx)
+            return kept if competing is None else competing.stream(other_gains[f_idx], rng, before=kept[kept < 0])
+
+        others = {(f_idx, t_idx): other_bouts(f_idx, t_idx) for f_idx, t_idx, _ in template.iter_streams()} if self.uses_history else {}
 
         streams = [
             (f_idx, t_idx, self.simulate_stream(template, t_idx, draws[f_idx], rng, **({"others": others[f_idx, t_idx]} if others else {})))

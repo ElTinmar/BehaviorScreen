@@ -16,9 +16,9 @@ def data(rng: np.random.Generator, n_fish: int = 20, n_trials: int = 10) -> Poin
     events, bouts = [], []
     for f in range(n_fish):
         for t in range(n_trials):
-            b = np.cumsum(DEAD + rng.exponential(0.8, 40))
-            b = b[b < 24.0]
-            events.append((f, t, b[rng.random(len(b)) < 0.5]))
+            b = np.cumsum(DEAD + rng.exponential(0.8, 40)) - 1.0  # with the last bout before the window, as the loader gives
+            b = b[(b < 24.0) & ((b >= 0) | (b == b[b < 0].max(initial=-np.inf)))]
+            events.append((f, t, b[(rng.random(len(b)) < 0.5) & (b >= 0)]))
             bouts.append((f, t, b))
 
     def make(streams: list) -> dict:
@@ -30,12 +30,13 @@ def data(rng: np.random.Generator, n_fish: int = 20, n_trials: int = 10) -> Poin
     return PointProcessDataset(**make(events), history=PointProcessDataset(**make(bouts)))
 
 
-def test_the_other_bouts_are_the_history_without_the_events() -> None:
+def test_the_other_bouts_are_the_history_in_the_window_without_the_events() -> None:
     dataset = data(np.random.default_rng(0))
     others = other_bouts_dataset(dataset)
-    assert len(others.event_times) + len(dataset.event_times) == len(dataset.history.event_times)
+    assert len(others.event_times) + len(dataset.event_times) + np.sum(dataset.history.event_times < 0) == len(dataset.history.event_times)
     f, t, events = next(dataset.iter_streams())
     assert np.intersect1d(others.event_times[(others.event_fish_idx == f) & (others.event_trials_idx == t)], events).size == 0
+    assert others.event_times.min() >= 0  # the bouts before the window stay history
 
 
 def test_simulated_events_and_other_bouts_keep_their_dead_time() -> None:
@@ -49,3 +50,4 @@ def test_simulated_events_and_other_bouts_keep_their_dead_time() -> None:
     assert np.quantile(np.concatenate(gaps), 0.01) > 0.8 * DEAD  # with the other bouts kept, events land right before them
     n_bouts = len(simulated.history.event_times) / simulated.fish_trial_mask.sum()
     assert n_bouts == pytest.approx(len(dataset.history.event_times) / dataset.fish_trial_mask.sum(), rel=0.1)
+    assert np.sum(simulated.history.event_times < 0) == np.sum(dataset.history.event_times < 0)  # kept
