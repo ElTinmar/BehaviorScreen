@@ -1618,7 +1618,10 @@ class SideFrailty(Frailty):
         total = super().compute_expected_rate(dataset)
         if side is None:
             return total
-        p_ipsi = self.ipsi_probability(dataset.t_centers[None, :], np.arange(dataset.num_trials)[:, None])
+        t, m = dataset.t_centers[None, :], np.arange(dataset.num_trials)[:, None]
+        p_ipsi = self.ipsi_probability(t, m)
+        if hasattr(self.base_process, "turn_probability"):  # bouts of which only the turns have a side (marked_process)
+            total = total * self.base_process.turn_probability(t, m)
         return total * (p_ipsi if side == IPSI else 1 - p_ipsi)
 
     def _fish_draws(

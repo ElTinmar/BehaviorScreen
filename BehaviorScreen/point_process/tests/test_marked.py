@@ -1,10 +1,10 @@
-"""Every bout and its type (marked_process.py): a fit recovers the rate's dip and the turns' side transient."""
+"""Every bout and its type (marked_process.py): a fit recovers the rate's dip and the turns' side transient; without recovery it fits worse."""
 import numpy as np
 import pytest
 
 from BehaviorScreen.point_process.dataset import PointProcessDataset
 from BehaviorScreen.point_process.frailty import SideFrailty
-from BehaviorScreen.point_process.marked_process import NONDIRECTIONAL, LogOdds, MarkedRenewalProcess
+from BehaviorScreen.point_process.marked_process import NONDIRECTIONAL, LogOdds, MarkedPoissonProcess, MarkedRenewalProcess
 from BehaviorScreen.point_process.poisson_process import RateKernelFactory
 from BehaviorScreen.point_process.renewal_process import RenewalKernelFactory
 from BehaviorScreen.point_process.sided_process import IPSI
@@ -60,3 +60,16 @@ def test_side_frailty_fits_on_the_turns() -> None:
     assert np.isfinite(wrapped.fit_result.fun)
     rate = wrapped.compute_expected_rate(dataset, side=IPSI)
     assert rate.shape == (dataset.num_trials, len(dataset.t_centers)) and np.all(rate >= 0)
+
+
+def test_bouts_with_recovery_fit_better_than_independent_ones() -> None:
+    truth, dataset = simulated(np.random.default_rng(4), n_fish=20)
+    independent = MarkedPoissonProcess(RateKernelFactory.onset_dip(), LogOdds.trend(), LogOdds.onset_pulse())
+    start = np.array([TRUE[n] for n in independent.param_names])
+    assert independent.nll(start, dataset) == pytest.approx(independent._nll(list(start), dataset), rel=1e-9)  # JAX = NumPy
+    independent.fit(dataset)
+    assert independent.fit_result.fun > truth.nll(truth.params_, dataset) + 100
+    wrapped = SideFrailty(MarkedPoissonProcess(RateKernelFactory.onset_dip(), LogOdds.trend(), LogOdds.onset_pulse()), trial_gain=True)
+    wrapped.fit(dataset)
+    turns = dataset.select(laterality=IPSI).time_trial_histogram_hz.sum()
+    assert wrapped.compute_expected_rate(dataset, side=IPSI).sum() == pytest.approx(turns, rel=0.1)  # the turns' share of all bouts

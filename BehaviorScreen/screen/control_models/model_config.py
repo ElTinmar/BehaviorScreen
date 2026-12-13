@@ -14,7 +14,7 @@ from BehaviorScreen.point_process.frailty import (
     ZeroInflatedGammaMixedEffectsProcess,
 )
 from BehaviorScreen.screen.loader import BehavioralDataLoader
-from BehaviorScreen.point_process.marked_process import LogOdds, MarkedRenewalProcess
+from BehaviorScreen.point_process.marked_process import LogOdds, MarkedPoissonProcess, MarkedRenewalProcess
 from BehaviorScreen.point_process.point_process import PointProcess
 from BehaviorScreen.point_process.poisson_process import (
     PoissonProcess,
@@ -150,14 +150,18 @@ def marked_models() -> List[PointProcess]:
     Every bout as one renewal process with a brief dip after onset, the stimulus in which bouts are turns
     and to which side (a transient of the side log odds); without a fish effect, with a fish gain and side
     preference, with a trial gain as well, and with trends across trials that level off and the time of day.
+    Last, rungs 1 and 3 without the recovery (bouts independent of each other): what refractoriness adds.
     """
     bouts = lambda kernel=RateKernelFactory.onset_dip: marked_renewal(kernel(), LogOdds.trend(), LogOdds.onset_pulse())
+    independent = lambda: MarkedPoissonProcess(RateKernelFactory.onset_dip(), LogOdds.trend(), LogOdds.onset_pulse())
     return [
         marked_renewal(flat(), LogOdds.constant(), LogOdds.constant()),
         bouts(),
         side_gamma(bouts()),
         side_gamma(bouts(), trial_gain=True),
         side_gamma(bouts(lambda: saturating_trials(RateKernelFactory.onset_dip())), trial_gain=True, time_of_day=True),
+        independent(),
+        side_gamma(independent(), trial_gain=True),
     ]
 
 

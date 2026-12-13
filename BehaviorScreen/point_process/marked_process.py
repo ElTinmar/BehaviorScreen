@@ -7,6 +7,7 @@ and, if a turn, ipsi with probability sigmoid(z_side(t, m)). A stimulus can chan
 swim (the rate) and which bouts they do (the log odds) separately: at the onset of phototaxis every
 bout stalls briefly while the turns swing to the light side. The events are every bout, the turns
 those with a side (laterality IPSI or CONTRA), the others NONDIRECTIONAL (prepare_dataset(all_bouts=True)).
+MarkedPoissonProcess: the same without the recovery (bouts independent of each other).
 
 The side log odds take the place of the sided processes' log(lambda_ipsi / lambda_contra), on turns
 only: SideFrailty shifts them per fish, and the sides' plots and diagnostics read them as for those.
@@ -24,7 +25,7 @@ from .dataset import PointProcessDataset
 from .frailty import log_sigmoid
 from .kernel_shapes import peak_normalized_pulse
 from .point_process import PointProcess
-from .poisson_process import RateKernel, event_arrays
+from .poisson_process import PoissonProcess, RateKernel, event_arrays
 from .renewal_process import RenewalKernel, RenewalProcess
 from .sided_process import CONTRA, IPSI, SidedRenewalProcess
 
@@ -88,10 +89,12 @@ class BoutTypes:
         sides = np.asarray(dataset.marks["laterality"])
         return dataset.cached("bout_types", lambda: (np.isin(sides, [IPSI, CONTRA]), sides == IPSI))
 
-    def turn_log_likelihood(self, dataset: PointProcessDataset, params: List[float]) -> float:
+    def log_likelihood(self, dataset: PointProcessDataset, params: List[float]) -> float:
+        """Log probability of every bout's type: turn or not, and each turn's side."""
         is_turn, _ = self.kinds(dataset)
         z = self.turn.evaluate(dataset.event_times, dataset.event_trials_idx, self._split(params)[0])
-        return float(np.sum(log_sigmoid(np.where(is_turn, z, -z))))
+        _, log_odds, is_ipsi = self.side_terms(dataset, params)
+        return float(np.sum(log_sigmoid(np.where(is_turn, z, -z))) + np.sum(log_sigmoid(np.where(is_ipsi, log_odds, -log_odds))))
 
     def side_terms(self, dataset: PointProcessDataset, params: List[float]) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Every turn: (fish, log odds of ipsi, is ipsi)."""
@@ -106,9 +109,13 @@ class BoutTypes:
         return Arrays({**arrays, "turn": jnp.asarray(is_turn), "ipsi": jnp.asarray(is_ipsi),
                        "side_fish": jnp.where(jnp.asarray(is_turn), arrays["fish"], dataset.num_fish)}, {"num_fish": dataset.num_fish})
 
-    def jax_turn_log_likelihood(self, params: jnp.ndarray, a: Arrays) -> jnp.ndarray:
-        z = self.turn.evaluate(a["t"], a["trial"], self._split(params)[0])
-        return jnp.sum(jnp.where(a["valid"], -jnp.logaddexp(0.0, jnp.where(a["turn"], -z, z)), 0.0))
+    def jax_log_likelihood(self, params: jnp.ndarray, a: Arrays) -> jnp.ndarray:
+        """log_likelihood in JAX."""
+        turn_p, side_p = self._split(params)
+        z, log_odds = self.turn.evaluate(a["t"], a["trial"], turn_p), self.side.evaluate(a["t"], a["trial"], side_p)
+        turns = -jnp.logaddexp(0.0, jnp.where(a["turn"], -z, z))
+        sides = jnp.where(a["turn"], -jnp.logaddexp(0.0, jnp.where(a["ipsi"], -log_odds, log_odds)), 0.0)
+        return jnp.sum(jnp.where(a["valid"], turns + sides, 0.0))
 
     def jax_side_terms(self, params: jnp.ndarray, a: Arrays) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
         return a["side_fish"], self.side.evaluate(a["t"], a["trial"], self._split(params)[1]), a["ipsi"]
@@ -121,6 +128,36 @@ class BoutTypes:
         return expit(self.side.evaluate(t, trial, self._split(self.params_)[1]))
 
 
+def with_types(kernel: RateKernel, types: BoutTypes) -> RateKernel:
+    """kernel taking the bout types' parameters after its own, unused: the ground process's methods take the whole parameter vector."""
+    n = len(kernel.param_names)
+    return replace(
+        kernel, name=f"{kernel.name} (bout types: {types.turn.name} | {types.side.name})",
+        func=lambda t, trial, p: kernel.func(t, trial, p[:n]),
+        integral_func=None if kernel.integral_func is None else (lambda a, b, trial, p: kernel.integral_func(a, b, trial, p[:n])),
+        param_names=kernel.param_names + types.param_names,
+        initial_guesses=list(kernel.initial_guesses) + types.initial_guesses,
+        bounds=list(kernel.bounds) + types.bounds,
+    )
+
+
+def type_rate(types: BoutTypes, total: np.ndarray, dataset: PointProcessDataset, side: Optional[int]) -> np.ndarray:
+    """Rate of all bouts (None), or of one side's turns: its share of total (trial x time bin)."""
+    if side is None:
+        return total
+    t, m = dataset.t_centers[None, :], np.arange(dataset.num_trials)[:, None]
+    p_ipsi = types.ipsi_probability(t, m)
+    return total * types.turn_probability(t, m) * (p_ipsi if side == IPSI else 1 - p_ipsi)
+
+
+def draw_types(types: BoutTypes, times: np.ndarray, t_idx: int, rng: np.random.Generator, side_shift: float) -> dict:
+    """Each bout's type (laterality mark); side_shift is added to the turns' log odds of ipsi."""
+    trial = np.full_like(times, t_idx)
+    turn = rng.random(len(times)) < types.turn_probability(times, trial)
+    ipsi = rng.random(len(times)) < expit(logit(types.ipsi_probability(times, trial)) + side_shift)
+    return {"laterality": np.where(turn, np.where(ipsi, IPSI, CONTRA), NONDIRECTIONAL)}
+
+
 class MarkedRenewalProcess(SidedRenewalProcess):
     """
     lambda(t, m) = rho(t - last bout) * kernel(t, m) for every bout, each one a turn with probability
@@ -131,18 +168,9 @@ class MarkedRenewalProcess(SidedRenewalProcess):
 
     def __init__(self, kernel: RateKernel, turn: RateKernel, side: RateKernel, renewal_kernel: RenewalKernel, integration_dt: float = 0.02) -> None:
         PointProcess.__init__(self, integration_dt)
-        n = len(kernel.param_names)
-        self.sides = BoutTypes(turn, side, n)
-        self._n_sides = n + len(self.sides.param_names)
-        with_types = replace(
-            kernel, name=f"{kernel.name} (bout types: {turn.name} | {side.name})",
-            func=lambda t, trial, p: kernel.func(t, trial, p[:n]),
-            integral_func=None if kernel.integral_func is None else (lambda a, b, trial, p: kernel.integral_func(a, b, trial, p[:n])),
-            param_names=kernel.param_names + self.sides.param_names,
-            initial_guesses=list(kernel.initial_guesses) + self.sides.initial_guesses,
-            bounds=list(kernel.bounds) + self.sides.bounds,
-        )
-        self.ground = RenewalProcess(with_types, renewal_kernel, integration_dt=integration_dt)
+        self.sides = BoutTypes(turn, side, len(kernel.param_names))
+        self._n_sides = len(kernel.param_names) + len(self.sides.param_names)
+        self.ground = RenewalProcess(with_types(kernel, self.sides), renewal_kernel, integration_dt=integration_dt)
         self.param_names, self.initial_guesses, self.bounds = self.ground.param_names, self.ground.initial_guesses, self.ground.bounds
         self.name = f"MarkedRenewal[{kernel.name}, history: {renewal_kernel.name}, turns: {turn.name}, sides: {side.name}]"
         self._kernel = kernel
@@ -154,27 +182,77 @@ class MarkedRenewalProcess(SidedRenewalProcess):
                                  + self.ground.history_latex()[:1]) + "$"
 
     def _side_log_likelihood(self, dataset: PointProcessDataset, params: List[float]) -> float:
-        return super()._side_log_likelihood(dataset, params) + self.sides.turn_log_likelihood(dataset, list(params[: self._n_sides]))
+        return self.sides.log_likelihood(dataset, list(params[: self._n_sides]))
 
     def _jax_side_log_likelihood(self, params: jnp.ndarray, a: Arrays) -> jnp.ndarray:
-        return super()._jax_side_log_likelihood(params, a) + self.sides.jax_turn_log_likelihood(params[: self._n_sides], a["sides"])
+        return self.sides.jax_log_likelihood(params[: self._n_sides], a["sides"])
+
+    def turn_probability(self, t: np.ndarray, trial: np.ndarray) -> np.ndarray:
+        return self.sides.turn_probability(t, trial)
 
     def compute_expected_rate(self, dataset: PointProcessDataset, side: Optional[int] = None) -> np.ndarray:
         """Rate of all bouts (None) or of one side's turns, given each stream's observed bouts."""
-        total = self.ground.compute_expected_rate(dataset)
-        if side is None:
-            return total
-        t, m = dataset.t_centers[None, :], np.arange(dataset.num_trials)[:, None]
-        p_ipsi = self.ipsi_probability(t, m)
-        return total * self.sides.turn_probability(t, m) * (p_ipsi if side == IPSI else 1 - p_ipsi)
+        return type_rate(self.sides, self.ground.compute_expected_rate(dataset), dataset, side)
 
     def simulate_stream(
         self, dataset: PointProcessDataset, t_idx: int, gain: Union[float, np.ndarray], rng: np.random.Generator,
         others: Optional[np.ndarray] = None, side_shift: float = 0.0,
     ) -> Tuple[np.ndarray, dict]:
-        """Every bout given those before the window (others), then each one's type; side_shift is added to the turns' log odds of ipsi."""
+        """Every bout given those before the window (others), then each one's type."""
         times = self.ground.simulate_stream(dataset, t_idx, gain, rng, others=others)
-        trial = np.full_like(times, t_idx)
-        turn = rng.random(len(times)) < self.sides.turn_probability(times, trial)
-        ipsi = rng.random(len(times)) < expit(logit(self.ipsi_probability(times, trial)) + side_shift)
-        return times, {"laterality": np.where(turn, np.where(ipsi, IPSI, CONTRA), NONDIRECTIONAL)}
+        return times, draw_types(self.sides, times, t_idx, rng, side_shift)
+
+
+class MarkedPoissonProcess(PoissonProcess):
+    """lambda(t, m) = kernel(t, m) for every bout, independent of the others; the bout types as in MarkedRenewalProcess."""
+
+    def __init__(self, kernel: RateKernel, turn: RateKernel, side: RateKernel, integration_dt: float = 0.02) -> None:
+        self.sides = BoutTypes(turn, side, len(kernel.param_names))
+        super().__init__(with_types(kernel, self.sides), integration_dt)
+        self.name = f"MarkedPoisson[{kernel.name}, turns: {turn.name}, sides: {side.name}]"
+        rhs = kernel.latex_formula.strip("$").split("=", 1)[-1].strip()
+        self.latex_formula = rf"$\lambda_{{all}} = {rhs};\ {self.sides.latex_formula}$"
+
+    def set_params(self, params: np.ndarray) -> None:
+        super().set_params(params)
+        self.sides.set_params(self.params_)
+
+    def _nll(self, params: List[float], dataset: PointProcessDataset) -> float:
+        return super()._nll(params, dataset) - self.sides.log_likelihood(dataset, params)
+
+    def jax_arrays(self, dataset: PointProcessDataset) -> Arrays:
+        return Arrays({"ground": super().jax_arrays(dataset), "sides": self.sides.jax_side_arrays(dataset)}, {})
+
+    def jax_stream_terms(self, params: jnp.ndarray, a: Arrays) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+        log_rates, n, expected = super().jax_stream_terms(params, a["ground"])
+        return log_rates + self.sides.jax_log_likelihood(params, a["sides"]), n, expected
+
+    def stream_likelihood_terms(self, dataset: PointProcessDataset, params: List[float]) -> Tuple[float, np.ndarray, np.ndarray]:
+        log_rates, n, expected = super().stream_likelihood_terms(dataset, params)
+        return log_rates + self.sides.log_likelihood(dataset, params), n, expected
+
+    def mixed_effects_likelihood_terms(self, dataset: PointProcessDataset, params: List[float]) -> Tuple[float, np.ndarray, np.ndarray]:
+        log_rates, n, expected = super().mixed_effects_likelihood_terms(dataset, params)
+        return log_rates + self.sides.log_likelihood(dataset, params), n, expected
+
+    def side_terms(self, dataset: PointProcessDataset, params: List[float]) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        return self.sides.side_terms(dataset, params)
+
+    def jax_side_terms(self, params: jnp.ndarray, a: Arrays) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+        return self.sides.jax_side_terms(params, a["sides"])
+
+    def ipsi_probability(self, t: np.ndarray, trial: np.ndarray) -> np.ndarray:
+        return self.sides.ipsi_probability(t, trial)
+
+    def turn_probability(self, t: np.ndarray, trial: np.ndarray) -> np.ndarray:
+        return self.sides.turn_probability(t, trial)
+
+    def compute_expected_rate(self, dataset: PointProcessDataset, side: Optional[int] = None) -> np.ndarray:
+        return type_rate(self.sides, super().compute_expected_rate(dataset), dataset, side)
+
+    def simulate_stream(
+        self, dataset: PointProcessDataset, t_idx: int, gain: float, rng: np.random.Generator, side_shift: float = 0.0,
+    ) -> Tuple[np.ndarray, dict]:
+        """Every bout, then each one's type."""
+        times = super().simulate_stream(dataset, t_idx, gain, rng)
+        return times, draw_types(self.sides, times, t_idx, rng, side_shift)
