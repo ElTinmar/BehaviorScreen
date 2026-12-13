@@ -36,6 +36,14 @@ def load_rung(rung_dir: Path) -> tuple:
     return config, model
 
 
+def control_dataset(data_root: Path, config: dict) -> PointProcessDataset:
+    """The experiment's control dataset, as its fits had it."""
+    events = config["events"]
+    loader = BehavioralDataLoader(events_csv=data_root / EVENTS_CSV[events], valid_trials_csvs=[data_root / "valid_trials_all.csv"],
+                                  qc_csvs=[data_root / "qc_all.csv"], **EVENT_TABLES[events])
+    return control_loader(loader).prepare_dataset(**config["dataset"])
+
+
 def expected_by_fish(model: PointProcess, dataset: PointProcessDataset) -> np.ndarray:
     """Expected bouts of each fish given its observed bouts, at gain 1: time-of-day factor x driven exposure + bursts."""
     _, _, _, _, drive, burst = model.base_process.drive_likelihood_terms(dataset, model._base_params(model.params_))
@@ -64,10 +72,7 @@ def other_bout_lags(dataset: PointProcessDataset) -> Tuple[np.ndarray, np.ndarra
 
 def main(data_root: Path, rung_dir: Path) -> None:
     config, model = load_rung(rung_dir)
-    events = config["events"]
-    loader = BehavioralDataLoader(events_csv=data_root / EVENTS_CSV[events], valid_trials_csvs=[data_root / "valid_trials_all.csv"],
-                                  qc_csvs=[data_root / "qc_all.csv"], **EVENT_TABLES[events])
-    dataset = control_loader(loader).prepare_dataset(**config["dataset"])
+    dataset = control_dataset(data_root, config)
     observed, expected = dataset.event_counts_per_stream().sum(axis=1), expected_by_fish(model, dataset)
     streams = dataset.fish_trial_mask.sum(axis=1)
     print(f"{model.name}\n{dataset.num_fish} fish, {streams.sum()} streams")
