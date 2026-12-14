@@ -111,6 +111,10 @@
   "initial": 8871.84162027348,
   "moved": 9461.848612584547
  },
+ "GammaMixedEffects+Trial[TypedPoisson[OnsetDip, forward: OnsetStep]]": {
+  "initial": 11140.309084809543,
+  "moved": 10396.520713594267
+ },
  "GammaMixedEffects+Trial[TypedRenewal[OnsetDip, history: WeibullRecovery, forward: OnsetStep]]": {
   "initial": 11467.551522786025,
   "moved": 11015.636692426757
@@ -287,6 +291,10 @@
   "initial": 12791.399741368794,
   "moved": 13389.669485257831
  },
+ "GammaSideMixedEffects+Trial[MarkedPoisson[OnsetDip, turns: OnsetPulse, sides: OnsetPulse]]": {
+  "initial": 16106.550440037696,
+  "moved": 15517.542578618011
+ },
  "GammaSideMixedEffects+Trial[MarkedPoisson[OnsetDip, turns: Trend, sides: OnsetPulse]]": {
   "initial": 16116.770659325284,
   "moved": 15548.722883834524
@@ -410,6 +418,10 @@
  "LognormalSideMixedEffects+Trial+Hour[SidedRenewal[Saturating PhototaxisDipExGaussianPeak | Saturating Phototaxis Contra \u03bb(t, m), history: WeibullRecovery, events: StimulusBurst(k=1)]]": {
   "initial": 12811.10795028229,
   "moved": 13400.465226239432
+ },
+ "MarkedPoisson[OnsetDip, turns: OnsetPulse, sides: OnsetPulse]": {
+  "initial": 30284.21451443087,
+  "moved": 37625.663009853015
  },
  "MarkedPoisson[OnsetDip, turns: Trend, sides: OnsetPulse]": {
   "initial": 30303.96887381985,
@@ -542,6 +554,10 @@
  "Survival SurvivalGaussianBump(Baseline_Habituating)": {
   "initial": 1431.143840003654,
   "moved": 1060.902838197194
+ },
+ "TypedPoisson[OnsetDip, forward: OnsetStep]": {
+  "initial": 25215.109479215615,
+  "moved": 32184.80487936098
  },
  "TypedRenewal[Homogeneous \u03bb, history: WeibullRecovery, forward: Constant]": {
   "initial": 13537.552993867714,

@@ -4,7 +4,7 @@ import pytest
 
 from BehaviorScreen.point_process.dataset import PointProcessDataset
 from BehaviorScreen.point_process.frailty import SideFrailty
-from BehaviorScreen.point_process.marked_process import NONDIRECTIONAL, LogOdds, MarkedPoissonProcess, MarkedRenewalProcess, TurnSideFrailty, TypedRenewalProcess, TypeFrailty
+from BehaviorScreen.point_process.marked_process import NONDIRECTIONAL, LogOdds, MarkedPoissonProcess, MarkedRenewalProcess, TurnSideFrailty, TypedPoissonProcess, TypedRenewalProcess, TypeFrailty
 from BehaviorScreen.point_process.poisson_process import RateKernelFactory
 from BehaviorScreen.point_process.renewal_process import RenewalKernelFactory
 from BehaviorScreen.point_process.sided_process import IPSI
@@ -130,3 +130,20 @@ def test_typed_gains_on_the_drive_are_the_same_model() -> None:
         wrapped = TypeFrailty(forward(gain_on_drive=True), **options)
         start = np.array(wrapped.initial_guesses)
         assert wrapped.nll(start, dataset) == pytest.approx(wrapped._nll(list(start), dataset), rel=1e-9), options
+
+
+def test_typed_bouts_with_recovery_fit_better_than_independent_ones() -> None:
+    rng = np.random.default_rng(9)
+    truth = forward()
+    truth.set_params(np.array([FORWARD[n] for n in truth.param_names]))
+    dataset = truth.simulate_dataset(design(rng, 20), rng)
+    independent = TypedPoissonProcess(RateKernelFactory.onset_dip(), LogOdds.onset_step(), "forward")
+    start = np.array([FORWARD[n] for n in independent.param_names])
+    assert independent.nll(start, dataset) == pytest.approx(independent._nll(list(start), dataset), rel=1e-9)  # JAX = NumPy
+    independent.fit(dataset)
+    assert independent.fit_result.fun > truth.nll(truth.params_, dataset) + 100
+    from BehaviorScreen.point_process.frailty import Frailty, GammaFamily
+    wrapped = Frailty(TypedPoissonProcess(RateKernelFactory.onset_dip(), LogOdds.onset_step(), "forward"), GammaFamily(5.0), trial_gain=True)
+    wrapped.fit(dataset)
+    forward_bouts = dataset.select(selected=1).time_trial_histogram_hz.sum()
+    assert wrapped.compute_expected_rate(dataset, side=1, mark="selected").sum() == pytest.approx(forward_bouts, rel=0.1)

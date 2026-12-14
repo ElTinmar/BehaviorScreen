@@ -14,7 +14,9 @@ from BehaviorScreen.point_process.frailty import (
     ZeroInflatedGammaMixedEffectsProcess,
 )
 from BehaviorScreen.screen.loader import BehavioralDataLoader
-from BehaviorScreen.point_process.marked_process import LogOdds, MarkedPoissonProcess, MarkedRenewalProcess, TurnSideFrailty, TypedRenewalProcess, TypeFrailty
+from BehaviorScreen.point_process.marked_process import (
+    LogOdds, MarkedPoissonProcess, MarkedRenewalProcess, TurnSideFrailty, TypedPoissonProcess, TypedRenewalProcess, TypeFrailty,
+)
 from BehaviorScreen.point_process.point_process import PointProcess
 from BehaviorScreen.point_process.poisson_process import (
     PoissonProcess,
@@ -177,9 +179,11 @@ def omr_lateral_models() -> List[PointProcess]:
     turns (RT, HAT) with log odds that dip after onset (onset_pulse, A < 0) and, if turns, ipsi with log odds
     z0 (the lasting bias toward the motion) plus a transient after onset (onset_pulse); without a fish effect,
     with a fish gain and side preference, a trial gain as well, fish that differ in how often they turn, and
-    the time of day.
+    the time of day. Last, rungs 1 and 3 without the recovery (bouts independent of each other).
     """
-    bouts = lambda: marked_renewal(RateKernelFactory.onset_dip(), LogOdds.onset_pulse(A_init=-0.3), LogOdds.onset_pulse(A_init=0.4))
+    marks = lambda: (LogOdds.onset_pulse(A_init=-0.3), LogOdds.onset_pulse(A_init=0.4))
+    bouts = lambda: marked_renewal(RateKernelFactory.onset_dip(), *marks())
+    independent = lambda: MarkedPoissonProcess(RateKernelFactory.onset_dip(), *marks())
     return [
         marked_renewal(flat(), LogOdds.constant(), LogOdds.constant()),
         bouts(),
@@ -187,6 +191,8 @@ def omr_lateral_models() -> List[PointProcess]:
         side_gamma(bouts(), trial_gain=True),
         TurnSideFrailty(bouts(), trial_gain=True),
         TurnSideFrailty(bouts(), trial_gain=True, time_of_day=True),
+        independent(),
+        side_gamma(independent(), trial_gain=True),
     ]
 
 
@@ -196,9 +202,10 @@ def omr_forward_models() -> List[PointProcess]:
     stall ~0.1 s, then catch up) whose bouts are forward swims with log odds that change after onset and last
     (onset_step: the share of forward swims jumps from that of the bouts started before the grating);
     without a fish effect, with a fish gain, a trial gain as well, fish that differ in how often they swim
-    forward, and the time of day.
+    forward, and the time of day. Last, rungs 1 and 3 without the recovery (bouts independent of each other).
     """
     bouts = lambda kernel=RateKernelFactory.onset_dip, kind=LogOdds.onset_step: TypedRenewalProcess(kernel(), kind(), RenewalKernelFactory.weibull_recovery(), "forward")
+    independent = lambda: TypedPoissonProcess(RateKernelFactory.onset_dip(), LogOdds.onset_step(), "forward")
     return [
         bouts(flat, LogOdds.constant),
         bouts(),
@@ -206,6 +213,8 @@ def omr_forward_models() -> List[PointProcess]:
         gamma(bouts(), trial_gain=True),
         TypeFrailty(bouts(), trial_gain=True),
         TypeFrailty(bouts(), trial_gain=True, time_of_day=True),
+        independent(),
+        gamma(independent(), trial_gain=True),
     ]
 
 
