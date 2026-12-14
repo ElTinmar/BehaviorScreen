@@ -65,18 +65,21 @@ class LogOdds:
         )
 
     @staticmethod
-    def onset_step() -> RateKernel:
-        """z0 + alpha m + A e^(alpha_A m) (1 - e^(-t / tau)): a change after onset that lasts, reached with time constant tau."""
+    def settling_step() -> RateKernel:
+        """
+        z_inf + alpha m - A e^(alpha_A m) e^(-t / tau): the lasting log odds z_inf, reached from z_inf - A at onset
+        with time constant tau (A: how far the bouts started before the stimulus acted fall short of it).
+        """
 
         def _func(t: np.ndarray, trial: np.ndarray, p: List[float]) -> np.ndarray:
-            z0, alpha, A, alpha_A, tau = p
-            return z0 + alpha * trial + A * xp.exp(alpha_A * trial) * (1.0 - xp.exp(-t / tau))
+            z_inf, alpha, A, alpha_A, tau = p
+            return z_inf + alpha * trial - A * xp.exp(alpha_A * trial) * xp.exp(-t / tau)
 
         return RateKernel(
-            name="OnsetStep", func=_func, param_names=["z0", "alpha", "A", "alpha_A", "tau"],
-            initial_guesses=[0.0, 0.0, 0.5, 0.0, 1.0],
-            bounds=[(-10.0, 10.0), (-1.0, 1.0), (-10.0, 10.0), (-1.0, 1.0), (0.02, 20.0)],
-            latex_formula=r"$z = z_0 + \alpha m + A e^{\alpha_A m}(1 - e^{-t/\tau})$",
+            name="SettlingStep", func=_func, param_names=["z_inf", "alpha", "A", "alpha_A", "tau"],
+            initial_guesses=[0.0, 0.0, 1.0, 0.0, 0.1],
+            bounds=[(-10.0, 10.0), (-1.0, 1.0), (-10.0, 10.0), (-1.0, 1.0), (0.01, 20.0)],
+            latex_formula=r"$z = z_\infty + \alpha m - A e^{\alpha_A m} e^{-t/\tau}$",
         )
 
 

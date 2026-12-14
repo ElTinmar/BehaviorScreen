@@ -199,13 +199,13 @@ def omr_lateral_models() -> List[PointProcess]:
 def omr_forward_models() -> List[PointProcess]:
     """
     Every bout during forward gratings as one renewal process with a brief dip at onset (onset_dip: the bouts
-    stall ~0.1 s, then catch up) whose bouts are forward swims with log odds that change after onset and last
-    (onset_step: the share of forward swims jumps from that of the bouts started before the grating);
+    stall ~0.1 s, then catch up) whose bouts are forward swims with lasting log odds z_inf, reached quickly from
+    those of the bouts started before the grating (settling_step);
     without a fish effect, with a fish gain, a trial gain as well, fish that differ in how often they swim
     forward, and the time of day. Last, rungs 1 and 3 without the recovery (bouts independent of each other).
     """
-    bouts = lambda kernel=RateKernelFactory.onset_dip, kind=LogOdds.onset_step: TypedRenewalProcess(kernel(), kind(), RenewalKernelFactory.weibull_recovery(), "forward")
-    independent = lambda: TypedPoissonProcess(RateKernelFactory.onset_dip(), LogOdds.onset_step(), "forward")
+    bouts = lambda kernel=RateKernelFactory.onset_dip, kind=LogOdds.settling_step: TypedRenewalProcess(kernel(), kind(), RenewalKernelFactory.weibull_recovery(), "forward")
+    independent = lambda: TypedPoissonProcess(RateKernelFactory.onset_dip(), LogOdds.settling_step(), "forward")
     return [
         bouts(flat, LogOdds.constant),
         bouts(),

@@ -101,12 +101,12 @@ def test_a_gain_on_the_whole_rate_as_the_drive_is_the_same_model(options: dict) 
         assert wrapped.nll(start, dataset) == pytest.approx(TurnSideFrailty(model(), **options).nll(start, dataset), rel=1e-9)
 
 
-FORWARD = {"B": 3.0, "f_dip": 0.5, "t_dip": 0.2, "k_dip": 1.0, "alpha_B": 0.0, "forward_z0": -0.5, "forward_alpha": 0.0, "forward_A": 1.2,
+FORWARD = {"B": 3.0, "f_dip": 0.5, "t_dip": 0.2, "k_dip": 1.0, "alpha_B": 0.0, "forward_z_inf": 0.7, "forward_alpha": 0.0, "forward_A": 1.2,
            "forward_alpha_A": 0.0, "forward_tau": 1.5, "tau_refractory": 0.45, "k_refractory": 4.0, "r_dispersion": 4.0, "s_forward": 0.5}
 
 
 def forward(**kw: object) -> TypedRenewalProcess:
-    return TypedRenewalProcess(RateKernelFactory.onset_dip(), LogOdds.onset_step(), RenewalKernelFactory.weibull_recovery(), "forward", **kw)
+    return TypedRenewalProcess(RateKernelFactory.onset_dip(), LogOdds.settling_step(), RenewalKernelFactory.weibull_recovery(), "forward", **kw)
 
 
 def test_a_type_without_sides_is_recovered_with_its_fish_effect() -> None:
@@ -120,7 +120,7 @@ def test_a_type_without_sides_is_recovered_with_its_fish_effect() -> None:
     assert fitted.supports_jax() and fitted.nll(start, dataset) == pytest.approx(fitted._nll(list(start), dataset), rel=1e-9)
     fitted.fit(dataset)
     got = dict(zip(fitted.param_names, fitted.params_))
-    for name, tolerance in {"forward_A": 0.3, "forward_tau": 0.6, "s_forward": 0.15, "tau_refractory": 0.05}.items():
+    for name, tolerance in {"forward_z_inf": 0.25, "forward_A": 0.3, "forward_tau": 0.6, "s_forward": 0.15, "tau_refractory": 0.05}.items():
         assert got[name] == pytest.approx(FORWARD[name], abs=tolerance), name
 
 
@@ -137,13 +137,13 @@ def test_typed_bouts_with_recovery_fit_better_than_independent_ones() -> None:
     truth = forward()
     truth.set_params(np.array([FORWARD[n] for n in truth.param_names]))
     dataset = truth.simulate_dataset(design(rng, 20), rng)
-    independent = TypedPoissonProcess(RateKernelFactory.onset_dip(), LogOdds.onset_step(), "forward")
+    independent = TypedPoissonProcess(RateKernelFactory.onset_dip(), LogOdds.settling_step(), "forward")
     start = np.array([FORWARD[n] for n in independent.param_names])
     assert independent.nll(start, dataset) == pytest.approx(independent._nll(list(start), dataset), rel=1e-9)  # JAX = NumPy
     independent.fit(dataset)
     assert independent.fit_result.fun > truth.nll(truth.params_, dataset) + 100
     from BehaviorScreen.point_process.frailty import Frailty, GammaFamily
-    wrapped = Frailty(TypedPoissonProcess(RateKernelFactory.onset_dip(), LogOdds.onset_step(), "forward"), GammaFamily(5.0), trial_gain=True)
+    wrapped = Frailty(TypedPoissonProcess(RateKernelFactory.onset_dip(), LogOdds.settling_step(), "forward"), GammaFamily(5.0), trial_gain=True)
     wrapped.fit(dataset)
     forward_bouts = dataset.select(selected=1).time_trial_histogram_hz.sum()
     assert wrapped.compute_expected_rate(dataset, side=1, mark="selected").sum() == pytest.approx(forward_bouts, rel=0.1)
