@@ -407,6 +407,11 @@ class _TypeEffect:
         q, w = self.type_at_nodes(t, trial)
         return q @ w
 
+    def _fish_type_probability(self, t: np.ndarray, trial: int, fish: int) -> np.ndarray:
+        """Probability that a fish's bout at t is of the type, at its posterior shift (mode, 0 before a NumPy fit)."""
+        shift = self._type_mode[fish] if len(self._type_mode) > fish else 0.0
+        return expit(logit(self.base_process.type_probability(t, trial)) + shift)
+
     def _fish_draws(
         self, num_fish: int, rng: np.random.Generator, dataset: Optional[PointProcessDataset] = None, latent: Optional[np.ndarray] = None,
         gains: Optional[np.ndarray] = None,

@@ -1607,9 +1607,15 @@ class SideFrailty(Frailty):
         return super().jax_nll(params, a) - jnp.sum(sides)
 
     def _side_share(self, t: np.ndarray, trial: int, fish: int, side: int) -> np.ndarray:
-        """Share of a fish's events to one side at t, at its posterior side shift (mode)."""
+        """Share of a fish's events to one side at t, at its posterior side shift (mode); of all its bouts for a model of bout types (type_share)."""
         p = expit(logit(self.base_process.ipsi_probability(t, trial)) + self._mode[fish])
+        if hasattr(self.base_process, "type_probability"):
+            return type_share(self._fish_type_probability(t, trial, fish), p, side)
         return p if side == IPSI else 1 - p
+
+    def _fish_type_probability(self, t: np.ndarray, trial: int, fish: int) -> np.ndarray:
+        """Probability that a fish's bout at t is of the base's type (no fish effect on it here)."""
+        return self.base_process.type_probability(t, trial)
 
     def ipsi_at_nodes(self, t: np.ndarray, trial: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         """Probability that an event is ipsi at each quadrature node of the side shift u_f (last axis), and the nodes' weights."""

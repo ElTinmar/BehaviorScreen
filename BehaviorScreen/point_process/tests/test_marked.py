@@ -7,7 +7,7 @@ from BehaviorScreen.point_process.frailty import SideFrailty
 from BehaviorScreen.point_process.marked_process import NONDIRECTIONAL, LogOdds, MarkedPoissonProcess, MarkedRenewalProcess, TurnSideFrailty, TypedPoissonProcess, TypedRenewalProcess, TypeFrailty
 from BehaviorScreen.point_process.poisson_process import RateKernelFactory
 from BehaviorScreen.point_process.renewal_process import RenewalKernelFactory
-from BehaviorScreen.point_process.sided_process import IPSI
+from BehaviorScreen.point_process.sided_process import CONTRA, IPSI
 
 TRUE = {"B": 3.0, "f_dip": 0.7, "t_dip": 0.15, "k_dip": 2.0, "alpha_B": 0.01, "turn_z0": -0.7, "turn_alpha": 0.02,
         "side_z0": -0.15, "side_alpha": 0.0, "side_A": 1.5, "side_alpha_A": 0.0, "side_t_peak": 0.2, "side_k": 1.5,
@@ -147,3 +147,13 @@ def test_typed_bouts_with_recovery_fit_better_than_independent_ones() -> None:
     wrapped.fit(dataset)
     forward_bouts = dataset.select(selected=1).time_trial_histogram_hz.sum()
     assert wrapped.compute_expected_rate(dataset, side=1, mark="selected").sum() == pytest.approx(forward_bouts, rel=0.1)
+
+
+def test_the_rates_predicted_from_each_fish_s_bouts_split_into_its_bout_types() -> None:
+    """conditional_rate (a gain on the drive) of each side's turns and of the other bouts: the shares of all bouts, not of the turns."""
+    _, dataset = simulated(np.random.default_rng(3), n_fish=20)
+    wrapped = TurnSideFrailty(model(gain_on_drive=True), trial_gain=True)
+    wrapped.fit(dataset)
+    for side in (IPSI, CONTRA, NONDIRECTIONAL):
+        observed = dataset.select(laterality=side).time_trial_histogram_hz.sum()
+        assert wrapped.conditional_rate(dataset, side=side).sum() == pytest.approx(observed, rel=0.05), side
