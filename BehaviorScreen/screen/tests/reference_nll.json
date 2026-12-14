@@ -363,6 +363,18 @@
   "initial": 12519.625881622753,
   "moved": 12522.697978788927
  },
+ "GammaTurnSideMixedEffects+Active+Hour[MarkedRenewal[Saturating OnsetDip, history: WeibullRecovery, turns: Trend, sides: OnsetPulse]]": {
+  "initial": 13730.086037926398,
+  "moved": 13954.82121056092
+ },
+ "GammaTurnSideMixedEffects+Trial+Engagement+Hour[MarkedRenewal[Saturating OnsetDip, history: WeibullRecovery, turns: Trend, sides: OnsetPulse]]": {
+  "initial": 13511.80867525496,
+  "moved": 13719.475051893456
+ },
+ "GammaTurnSideMixedEffects+Trial+Hour[MarkedRenewal[Saturating OnsetDip, history: WeibullRecovery, turns: Trend, sides: OnsetPulse]]": {
+  "initial": 13535.413413792321,
+  "moved": 13764.10311304118
+ },
  "LognormalSideMixedEffects+Trial+Hour[SidedRenewal[Saturating PhototaxisDipExGaussianPeak | Saturating Phototaxis Contra \u03bb(t, m), history: WeibullRecovery, events: StimulusBurst(k=1)]]": {
   "initial": 12811.10795028229,
   "moved": 13400.465226239432

@@ -4,7 +4,7 @@ import pytest
 
 from BehaviorScreen.point_process.dataset import PointProcessDataset
 from BehaviorScreen.point_process.frailty import SideFrailty
-from BehaviorScreen.point_process.marked_process import NONDIRECTIONAL, LogOdds, MarkedPoissonProcess, MarkedRenewalProcess
+from BehaviorScreen.point_process.marked_process import NONDIRECTIONAL, LogOdds, MarkedPoissonProcess, MarkedRenewalProcess, TurnSideFrailty
 from BehaviorScreen.point_process.poisson_process import RateKernelFactory
 from BehaviorScreen.point_process.renewal_process import RenewalKernelFactory
 from BehaviorScreen.point_process.sided_process import IPSI
@@ -14,8 +14,8 @@ TRUE = {"B": 3.0, "f_dip": 0.7, "t_dip": 0.15, "k_dip": 2.0, "alpha_B": 0.01, "t
         "tau_refractory": 0.45, "k_refractory": 4.0}
 
 
-def model() -> MarkedRenewalProcess:
-    return MarkedRenewalProcess(RateKernelFactory.onset_dip(), LogOdds.trend(), LogOdds.onset_pulse(), RenewalKernelFactory.weibull_recovery())
+def model(gain_on_drive: bool = False) -> MarkedRenewalProcess:
+    return MarkedRenewalProcess(RateKernelFactory.onset_dip(), LogOdds.trend(), LogOdds.onset_pulse(), RenewalKernelFactory.weibull_recovery(), gain_on_drive=gain_on_drive)
 
 
 def design(rng: np.random.Generator, n_fish: int, n_trials: int = 10) -> PointProcessDataset:
@@ -75,3 +75,27 @@ def test_bouts_with_recovery_fit_better_than_independent_ones() -> None:
     wrapped.fit(dataset)
     turns = dataset.select(laterality=IPSI).time_trial_histogram_hz.sum()
     assert wrapped.compute_expected_rate(dataset, side=IPSI).sum() == pytest.approx(turns, rel=0.1)  # the turns' share of all bouts
+
+
+def test_fish_turn_propensity_is_recovered() -> None:
+    rng = np.random.default_rng(5)
+    truth = TurnSideFrailty(model())
+    truth.set_params(np.array([TRUE.get(n, {"r_dispersion": 4.0, "s_side": 0.3, "s_turn": 0.6}.get(n)) for n in truth.param_names]))
+    dataset = truth.simulate_dataset(design(rng, 40), rng)
+    fitted = TurnSideFrailty(model())
+    start = np.array(fitted.initial_guesses)
+    assert fitted.nll(start, dataset) == pytest.approx(fitted._nll(list(start), dataset), rel=1e-9)  # JAX = NumPy
+    fitted.fit(dataset)
+    assert dict(zip(fitted.param_names, fitted.params_))["s_turn"] == pytest.approx(0.6, abs=0.15)
+    assert fitted.fit_result.fun < SideFrailty(model()).nll(np.array([*fitted.params_[:-1]]), dataset) - 10  # beats the same fit without it
+
+
+@pytest.mark.parametrize("options", [dict(trial_gain=True), dict(trial_gain=True, engagement=True), dict(active_state=True)])
+def test_a_gain_on_the_whole_rate_as_the_drive_is_the_same_model(options: dict) -> None:
+    """The gain paths that need a driven rate (engagement, an active state) take every bout's rate as driven: in JAX, as in NumPy."""
+    _, dataset = simulated(np.random.default_rng(6), n_fish=10)
+    wrapped = TurnSideFrailty(model(gain_on_drive=True), **options)
+    start = np.array(wrapped.initial_guesses)
+    assert wrapped.supports_jax() and wrapped.nll(start, dataset) == pytest.approx(wrapped._nll(list(start), dataset), rel=1e-9)
+    if not (options.get("engagement") or options.get("active_state")):
+        assert wrapped.nll(start, dataset) == pytest.approx(TurnSideFrailty(model(), **options).nll(start, dataset), rel=1e-9)

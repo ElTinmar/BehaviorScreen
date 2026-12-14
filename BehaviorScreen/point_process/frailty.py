@@ -1542,6 +1542,7 @@ class SideFrailty(Frailty):
         """gains: the fish gain's family (default Gamma(r, r), r_init)."""
         gains = gains or GammaFamily(r_init)
         super().__init__(base_process, gains, trial_gain=trial_gain, time_of_day=time_of_day, ceiling=ceiling, engagement=engagement, active_state=active_state)
+        self._side_idx = len(self.param_names)
         self.param_names = self.param_names + ["s_side"]
         self.initial_guesses = self.initial_guesses + [s_init]
         self.bounds = self.bounds + [(1e-3, 5.0)]
@@ -1550,6 +1551,7 @@ class SideFrailty(Frailty):
         self._mode = np.zeros(0)  # posterior side shifts of the last fit's fish: where the next Newton starts
         self.name = f"{gains.prefix}{gains.word}SideMixedEffects{self._suffix}[{base_process.name}]{gains.suffix}"
         side = (r"P_{preferred} = \sigma(\log D + u_f)" if isinstance(base_process, SidedSurvivalProcess)
+                else r"P_{ipsi | turn} = \sigma(z_{side} + u_f)" if hasattr(base_process, "turn_probability")
                 else r"P_{ipsi} = \sigma(\log(\lambda_{ipsi}/\lambda_{contra}) + u_f)")
         self.latex_formula = (
             rf"${gain_formula(base_process, trial_gain, ceiling, engagement, active_state)},\ {gains.latex},\ "
@@ -1562,25 +1564,27 @@ class SideFrailty(Frailty):
     def _constants(self) -> Tuple:
         return len(self._nodes), *super()._constants()
 
-    def _nll(self, params: List[float], dataset: PointProcessDataset) -> float:
-        fish, log_odds, preferred = self.base_process.side_terms(dataset, self._base_params(params))
+    def _log_mixture(
+        self, dataset: PointProcessDataset, fish: np.ndarray, log_odds: np.ndarray, preferred: np.ndarray, s: float, mode: np.ndarray,
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """Per fish, log of the integral over u ~ N(0, s^2) of its events' probabilities with log odds + u, over the same at u = 0; the posterior modes (Newton starts from mode)."""
         to_fish = dataset.cached(("side_events_to_fish", len(fish)), lambda: csr_matrix(
             (np.ones(len(fish)), (fish, np.arange(len(fish)))), shape=(dataset.num_fish, len(fish))
         ))
         sign = np.where(preferred, 1.0, -1.0)
-        observed = lambda u: sign[:, None] * (log_odds[:, None] + u[fish])  # log odds of each event's own side
-        log_f = lambda u: to_fish @ log_sigmoid(observed(u))
+        log_f = lambda u: to_fish @ log_sigmoid(sign[:, None] * (log_odds[:, None] + u[fish]))
 
         def derivatives(u: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
             other = expit(-sign * (log_odds + u[fish]))
             return to_fish @ (sign * other), -(to_fish @ (other * (1 - other)))
 
-        if len(self._mode) != dataset.num_fish:
-            self._mode = np.zeros(dataset.num_fish)
-        log_f0 = log_f(np.zeros((dataset.num_fish, 1)))  # the base model already has the sides at u = 0
-        sides, self._mode = log_normal_mixture(
-            lambda u: log_f(u) - log_f0, derivatives, params[-1], self._nodes, self._log_weights, self._mode
-        )
+        mode = mode if len(mode) == dataset.num_fish else np.zeros(dataset.num_fish)
+        log_f0 = log_f(np.zeros((dataset.num_fish, 1)))  # the base model already has them at u = 0
+        return log_normal_mixture(lambda u: log_f(u) - log_f0, derivatives, s, self._nodes, self._log_weights, mode)
+
+    def _nll(self, params: List[float], dataset: PointProcessDataset) -> float:
+        fish, log_odds, preferred = self.base_process.side_terms(dataset, self._base_params(params))
+        sides, self._mode = self._log_mixture(dataset, fish, log_odds, preferred, params[self._side_idx], self._mode)
         return super()._nll(params, dataset) - float(np.sum(sides))
 
     def supports_jax(self) -> bool:
@@ -1588,7 +1592,7 @@ class SideFrailty(Frailty):
 
     def jax_nll(self, params: jnp.ndarray, a: Arrays) -> jnp.ndarray:
         fish, log_odds, preferred = self.base_process.jax_side_terms(params[: self._n_base], a["base"])
-        sides = gains_jax.side_mixture(fish, log_odds, preferred, params[-1], a["num_fish"], jnp.asarray(self._nodes), jnp.asarray(self._log_weights))
+        sides = gains_jax.side_mixture(fish, log_odds, preferred, params[self._side_idx], a["num_fish"], jnp.asarray(self._nodes), jnp.asarray(self._log_weights))
         return super().jax_nll(params, a) - jnp.sum(sides)
 
     def _side_share(self, t: np.ndarray, trial: int, fish: int, side: int) -> np.ndarray:
@@ -1598,7 +1602,7 @@ class SideFrailty(Frailty):
 
     def ipsi_at_nodes(self, t: np.ndarray, trial: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         """Probability that an event is ipsi at each quadrature node of the side shift u_f (last axis), and the nodes' weights."""
-        return expit(logit(self.base_process.ipsi_probability(t, trial))[..., None] + self.params_[-1] * self._nodes), np.exp(self._log_weights)
+        return expit(logit(self.base_process.ipsi_probability(t, trial))[..., None] + self.params_[self._side_idx] * self._nodes), np.exp(self._log_weights)
 
     def ipsi_probability(self, t: np.ndarray, trial: np.ndarray) -> np.ndarray:
         """Probability that an event is ipsi, averaged over fish side preferences."""
@@ -1631,7 +1635,7 @@ class SideFrailty(Frailty):
         """(gain, side shift u) per fish; the gain times mu_f (time_of_day: needs the dataset)."""
         gains = self._fish_gains(num_fish, rng, latent, gains)
         gains = gains * self._hour_factor(self.params_, dataset) if self.time_of_day else gains
-        return list(zip(self._engaged(list(gains), dataset, rng), rng.normal(0.0, self.params_[-1], num_fish)))
+        return list(zip(self._engaged(list(gains), dataset, rng), rng.normal(0.0, self.params_[self._side_idx], num_fish)))
 
     def simulate_stream(self, dataset: PointProcessDataset, t_idx: int, draw: Tuple[float, float], rng: np.random.Generator, **history: np.ndarray) -> Union[np.ndarray, Tuple[np.ndarray, dict]]:
         gain, u = draw

@@ -40,27 +40,34 @@ def _binned(groups: np.ndarray, n_groups: int, ev: Dict[str, np.ndarray]) -> Tup
     return count(), count(ev["is_ipsi"]), count(p), count(p * (1 - p))
 
 
-def fish_count_variance(ev: Dict[str, np.ndarray], base: PointProcess, n_fish: int) -> np.ndarray:
+def fish_count_variance(ev: Dict[str, np.ndarray], base: PointProcess, n_fish: int, at_nodes: str = "ipsi_at_nodes") -> np.ndarray:
     """
-    Variance of each fish's ipsi count under the model: binomial at each fish side
-    preference, plus the spread of the expected count across preferences.
+    Variance of each fish's ipsi count (or of ev's kind, at_nodes: the model's probabilities across
+    its fish effect) under the model: binomial at each fish effect, plus the spread of the expected
+    count across them.
     """
-    q, w = base.ipsi_at_nodes(ev["time"], ev["trial"]) if hasattr(base, "ipsi_at_nodes") else (ev["p_ipsi"][:, None], np.ones(1))
+    q, w = getattr(base, at_nodes)(ev["time"], ev["trial"]) if hasattr(base, at_nodes) else (ev["p_ipsi"][:, None], np.ones(1))
     per_fish = lambda x: np.stack([np.bincount(ev["fish"], column, minlength=n_fish) for column in x.T], axis=1)
     expected = per_fish(q)
     return per_fish(q * (1 - q)) @ w + expected**2 @ w - (expected @ w) ** 2
 
 
+def turn_model(model: PointProcess) -> Optional[PointProcess]:
+    """The outermost of model and the processes under it that gives each bout's probability of being a turn (marked_process), if any."""
+    while not hasattr(model, "turn_probability"):
+        if not hasattr(model, "base_process"):
+            return None
+        model = model.base_process
+    return model
+
+
 def turn_events(dataset: PointProcessDataset, model: PointProcess) -> Optional[Dict[str, np.ndarray]]:
     """side_events for every bout being a turn ("is_ipsi": is a turn, "p_ipsi": its model probability); None for a model without bout types."""
-    base = model
-    while not hasattr(base, "turn_probability"):
-        if not hasattr(base, "base_process"):
-            return None
-        base = base.base_process
+    if (turns := turn_model(model)) is None:
+        return None
     t, m = dataset.event_times, dataset.event_trials_idx
     return {"time": t, "trial": m, "fish": dataset.event_fish_idx,
-            "is_ipsi": np.isin(dataset.marks["laterality"], [IPSI, CONTRA]).astype(float), "p_ipsi": base.turn_probability(t, m)}
+            "is_ipsi": np.isin(dataset.marks["laterality"], [IPSI, CONTRA]).astype(float), "p_ipsi": turns.turn_probability(t, m)}
 
 
 def _plot_calibration(ax: plt.Axes, x: np.ndarray, ev: Dict[str, np.ndarray], groups: np.ndarray, xlabel: str, what: str = "ipsi") -> None:
@@ -112,7 +119,7 @@ def plot_side_diagnostics(dataset: PointProcessDataset, model: PointProcess, n_t
     _plot_fish(axes[0, 2], ev, fish_count_variance(ev, sided_base(model), dataset.num_fish), dataset.num_fish, "ipsi")
     if turns is not None:
         plot_time_and_trial_calibration(*axes[1, :2], dataset, model, n_time_bins, turns, "turn")
-        _, _, _, var = _binned(turns["fish"], dataset.num_fish, turns)
+        var = fish_count_variance(turns, turn_model(model), dataset.num_fish, "turn_at_nodes")
         _plot_fish(axes[1, 2], turns, var, dataset.num_fish, "turn")
     question = "is each bout a turn, and each turn's side, " if turns is not None else "is each event's side "
     fig.suptitle(f"{model.name}: {question}as likely as the model says?", fontsize=11)

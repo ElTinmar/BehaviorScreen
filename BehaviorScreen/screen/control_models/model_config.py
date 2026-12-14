@@ -14,7 +14,7 @@ from BehaviorScreen.point_process.frailty import (
     ZeroInflatedGammaMixedEffectsProcess,
 )
 from BehaviorScreen.screen.loader import BehavioralDataLoader
-from BehaviorScreen.point_process.marked_process import LogOdds, MarkedPoissonProcess, MarkedRenewalProcess
+from BehaviorScreen.point_process.marked_process import LogOdds, MarkedPoissonProcess, MarkedRenewalProcess, TurnSideFrailty
 from BehaviorScreen.point_process.point_process import PointProcess
 from BehaviorScreen.point_process.poisson_process import (
     PoissonProcess,
@@ -140,9 +140,9 @@ def sided_renewal(ipsi: RateKernel, contra: RateKernel, shape_k: float = 1.0) ->
     return SidedRenewalProcess(ipsi, contra, RenewalKernelFactory.weibull_recovery(), stimulus_burst(shape_k))
 
 
-def marked_renewal(kernel: RateKernel, turn: RateKernel, side: RateKernel) -> MarkedRenewalProcess:
+def marked_renewal(kernel: RateKernel, turn: RateKernel, side: RateKernel, gain_on_drive: bool = False) -> MarkedRenewalProcess:
     """Every bout (kernel, recovery from the last bout), a turn with log odds turn, ipsi among turns with log odds side."""
-    return MarkedRenewalProcess(kernel, turn, side, RenewalKernelFactory.weibull_recovery())
+    return MarkedRenewalProcess(kernel, turn, side, RenewalKernelFactory.weibull_recovery(), gain_on_drive=gain_on_drive)
 
 
 def marked_models() -> List[PointProcess]:
@@ -150,18 +150,24 @@ def marked_models() -> List[PointProcess]:
     Every bout as one renewal process with a brief dip after onset, the stimulus in which bouts are turns
     and to which side (a transient of the side log odds); without a fish effect, with a fish gain and side
     preference, with a trial gain as well, and with trends across trials that level off and the time of day.
-    Last, rungs 1 and 3 without the recovery (bouts independent of each other): what refractoriness adds.
+    Then rungs 1 and 3 without the recovery (bouts independent of each other): what refractoriness adds.
+    Then rung 4 with fish that differ in how often they turn; with that, trials in which a fish engages
+    or not, in runs (engagement); and a fish quiet or active within trials (an active state, without trial gain).
     """
-    bouts = lambda kernel=RateKernelFactory.onset_dip: marked_renewal(kernel(), LogOdds.trend(), LogOdds.onset_pulse())
+    bouts = lambda kernel=RateKernelFactory.onset_dip, **kw: marked_renewal(kernel(), LogOdds.trend(), LogOdds.onset_pulse(), **kw)
+    levelled = lambda: saturating_trials(RateKernelFactory.onset_dip())
     independent = lambda: MarkedPoissonProcess(RateKernelFactory.onset_dip(), LogOdds.trend(), LogOdds.onset_pulse())
     return [
         marked_renewal(flat(), LogOdds.constant(), LogOdds.constant()),
         bouts(),
         side_gamma(bouts()),
         side_gamma(bouts(), trial_gain=True),
-        side_gamma(bouts(lambda: saturating_trials(RateKernelFactory.onset_dip())), trial_gain=True, time_of_day=True),
+        side_gamma(bouts(levelled), trial_gain=True, time_of_day=True),
         independent(),
         side_gamma(independent(), trial_gain=True),
+        TurnSideFrailty(bouts(levelled), trial_gain=True, time_of_day=True),
+        TurnSideFrailty(bouts(levelled, gain_on_drive=True), trial_gain=True, time_of_day=True, engagement=True),
+        TurnSideFrailty(bouts(levelled, gain_on_drive=True), time_of_day=True, active_state=True),
     ]
 
 
