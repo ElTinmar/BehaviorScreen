@@ -69,8 +69,8 @@ def test_selected_events_keep_every_bout_as_history(loader: BehavioralDataLoader
 
 def test_all_bouts_are_events_with_a_side_only_where_selected(loader: BehavioralDataLoader) -> None:
     data = loader.prepare_dataset(category=[0], laterality=[1], stim=Stim.OMR, t_end=24.0, all_bouts=True)
-    found = sorted(zip(data.event_times, data.marks["laterality"]))
-    assert found == [(0.5, int(Laterality.NONDIRECTIONAL)), (1.0, 1), (2.0, int(Laterality.NONDIRECTIONAL))]
+    found = sorted(zip(data.event_times, data.marks["laterality"], data.marks["selected"]))
+    assert found == [(0.5, int(Laterality.NONDIRECTIONAL), False), (1.0, 1, True), (2.0, int(Laterality.NONDIRECTIONAL), False)]
 
 
 def test_window_start_shifts_event_times(loader: BehavioralDataLoader) -> None:

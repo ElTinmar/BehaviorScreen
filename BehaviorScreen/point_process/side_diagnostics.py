@@ -17,7 +17,7 @@ from scipy import stats
 
 from .dataset import PointProcessDataset
 from .point_process import PointProcess
-from .sided_process import CONTRA, IPSI, sided_base
+from .sided_process import CONTRA, IPSI, sided_base, type_name
 
 
 def side_events(dataset: PointProcessDataset, model: PointProcess) -> Dict[str, np.ndarray]:
@@ -52,22 +52,22 @@ def fish_count_variance(ev: Dict[str, np.ndarray], base: PointProcess, n_fish: i
     return per_fish(q * (1 - q)) @ w + expected**2 @ w - (expected @ w) ** 2
 
 
-def turn_model(model: PointProcess) -> Optional[PointProcess]:
-    """The outermost of model and the processes under it that gives each bout's probability of being a turn (marked_process), if any."""
-    while not hasattr(model, "turn_probability"):
+def type_model(model: PointProcess) -> Optional[PointProcess]:
+    """The outermost of model and the processes under it that gives each bout's probability of being of its type (marked_process), if any."""
+    while not hasattr(model, "type_probability"):
         if not hasattr(model, "base_process"):
             return None
         model = model.base_process
     return model
 
 
-def turn_events(dataset: PointProcessDataset, model: PointProcess) -> Optional[Dict[str, np.ndarray]]:
-    """side_events for every bout being a turn ("is_ipsi": is a turn, "p_ipsi": its model probability); None for a model without bout types."""
-    if (turns := turn_model(model)) is None:
+def type_events(dataset: PointProcessDataset, model: PointProcess) -> Optional[Dict[str, np.ndarray]]:
+    """side_events for every bout being of the type ("is_ipsi": is of it, "p_ipsi": its model probability); None for a model without bout types."""
+    if (types := type_model(model)) is None:
         return None
     t, m = dataset.event_times, dataset.event_trials_idx
     return {"time": t, "trial": m, "fish": dataset.event_fish_idx,
-            "is_ipsi": np.isin(dataset.marks["laterality"], [IPSI, CONTRA]).astype(float), "p_ipsi": turns.turn_probability(t, m)}
+            "is_ipsi": np.asarray(dataset.marks["selected"], float), "p_ipsi": types.type_probability(t, m)}
 
 
 def _plot_calibration(ax: plt.Axes, x: np.ndarray, ev: Dict[str, np.ndarray], groups: np.ndarray, xlabel: str, what: str = "ipsi") -> None:
@@ -92,9 +92,10 @@ def plot_time_and_trial_calibration(
     edges = np.linspace(0, dataset.duration_s, n_time_bins + 1)
     _plot_calibration(ax_time, (edges[:-1] + edges[1:]) / 2, ev,
                       np.clip(np.digitize(ev["time"], edges) - 1, 0, n_time_bins - 1), "Time in trial (s)", what)
-    ax_time.set(title=f"{what.capitalize()} calibration by time", xlim=(0, dataset.duration_s))
+    label = "Side" if what == "ipsi" else what.capitalize()
+    ax_time.set(title=f"{label} calibration by time", xlim=(0, dataset.duration_s))
     _plot_calibration(ax_trial, np.arange(dataset.num_trials), ev, ev["trial"], "Trial", what)
-    ax_trial.set(title=f"{what.capitalize()} calibration by trial", xlim=(-0.5, dataset.num_trials - 0.5), ylabel="")  # beside ax_time: same y
+    ax_trial.set(title=f"{label} calibration by trial", xlim=(-0.5, dataset.num_trials - 0.5), ylabel="")  # beside ax_time: same y
     return ev
 
 
@@ -113,14 +114,17 @@ def _plot_fish(ax: plt.Axes, ev: Dict[str, np.ndarray], var: np.ndarray, n_fish:
 
 
 def plot_side_diagnostics(dataset: PointProcessDataset, model: PointProcess, n_time_bins: int = 30) -> plt.Figure:
-    turns = turn_events(dataset, model)
-    fig, axes = plt.subplots(1 if turns is None else 2, 3, figsize=(16, 4.6 if turns is None else 9.2), layout="constrained", squeeze=False)
-    ev = plot_time_and_trial_calibration(*axes[0, :2], dataset, model, n_time_bins)
-    _plot_fish(axes[0, 2], ev, fish_count_variance(ev, sided_base(model), dataset.num_fish), dataset.num_fish, "ipsi")
-    if turns is not None:
-        plot_time_and_trial_calibration(*axes[1, :2], dataset, model, n_time_bins, turns, "turn")
-        var = fish_count_variance(turns, turn_model(model), dataset.num_fish, "turn_at_nodes")
-        _plot_fish(axes[1, 2], turns, var, dataset.num_fish, "turn")
-    question = "is each bout a turn, and each turn's side, " if turns is not None else "is each event's side "
-    fig.suptitle(f"{model.name}: {question}as likely as the model says?", fontsize=11)
+    """The side calibration of a sided model and, for a model of every bout and its type, that of the type."""
+    sided, types = sided_base(model) is not None, type_events(dataset, model)
+    rows = int(sided) + int(types is not None)
+    fig, axes = plt.subplots(rows, 3, figsize=(16, 4.6 * rows), layout="constrained", squeeze=False)
+    if sided:
+        ev = plot_time_and_trial_calibration(*axes[0, :2], dataset, model, n_time_bins)
+        _plot_fish(axes[0, 2], ev, fish_count_variance(ev, sided_base(model), dataset.num_fish), dataset.num_fish, "ipsi")
+    if types is not None:
+        name = type_name(model)
+        plot_time_and_trial_calibration(*axes[-1, :2], dataset, model, n_time_bins, types, name)
+        _plot_fish(axes[-1, 2], types, fish_count_variance(types, type_model(model), dataset.num_fish, "type_at_nodes"), dataset.num_fish, name)
+    question = (f"is each bout's type ({type_name(model)} or not)" + (", and each one's side," if sided else "")) if types is not None else "is each event's side"
+    fig.suptitle(f"{model.name}: {question} as likely as the model says?", fontsize=11)
     return fig

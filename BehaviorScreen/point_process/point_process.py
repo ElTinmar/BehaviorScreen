@@ -175,11 +175,12 @@ class PointProcess(InferenceMixin, GOFMixin, DiagnosticsMixin):
 
     def simulated_rate(
         self, dataset: PointProcessDataset, side: Optional[int] = None, n_fish: int = 3000, seed: int = 0, gains: Optional[np.ndarray] = None,
+        mark: str = "laterality",
     ) -> np.ndarray:
         """
         Event rate (Hz, trial x time bin) the model produces on dataset's design, the
         mean of enough simulations of it for about n_fish simulated fish (at least 3),
-        of all events or of one side's (laterality mark).
+        of all events or of those whose mark (laterality: one side's) is side.
         The rate of models whose intensity depends on each fish's own bouts: rates
         computed from the observed bouts at the mean gain overshoot, a quiet fish being
         rested most of the time. gains: each fish's (own_gains), instead of drawn. Cached for the last call's arguments.
@@ -188,12 +189,13 @@ class PointProcess(InferenceMixin, GOFMixin, DiagnosticsMixin):
         if getattr(self, "_simulated_rates", (None,))[0] != key:
             rng = np.random.default_rng(seed)
             sims = [self.simulate_dataset(dataset, rng, gains=gains) for _ in range(max(3, -(-n_fish // dataset.num_fish)))]
-            sides = np.unique(sims[0].marks["laterality"]) if "laterality" in sims[0].marks else []
-            rates = {s: np.mean([(x if s is None else x.select(laterality=int(s))).time_trial_histogram_hz for x in sims], axis=0)
-                     for s in [None, *sides]}
+            selections = [(name, int(v)) for name, values in sims[0].marks.items() for v in np.unique(values)]
+            rates = {sel: np.mean([(x if sel is None else x.select(**{sel[0]: sel[1]})).time_trial_histogram_hz for x in sims], axis=0)
+                     for sel in [None, *selections]}
             self._simulated_rates = (key, rates)
         rates = self._simulated_rates[1]
-        return rates[side] if side in rates else np.zeros_like(rates[None])
+        selection = None if side is None else (mark, int(side))
+        return rates[selection] if selection in rates else np.zeros_like(rates[None])
 
     def cumulative_integrated_intensity(self, t_events: np.ndarray, trial: float) -> np.ndarray:
         raise NotImplementedError

@@ -159,8 +159,8 @@ class BehavioralDataLoader:
         Streams are the usable trials (presented and tracked), all treated as
         observed over [t_start, t_end); events are those within that window, of
         the requested categories and lateralities (None: all), marked with
-        both. all_bouts: every bout in the window is an event, those not requested
-        without a side (laterality NONDIRECTIONAL): the bout types of MarkedRenewalProcess.
+        both. all_bouts: every bout in the window is an event, marked "selected" if requested, those not
+        without a side (laterality NONDIRECTIONAL): the bout types of marked_process.
         """
         codes = None if category is None else self._category_codes(category)
         lateralities = None if laterality is None else [int(l) for l in np.atleast_1d(laterality)]
@@ -225,8 +225,9 @@ class BehavioralDataLoader:
         criteria = {key: values for key, values in {"category": codes, "laterality": lateralities}.items() if values is not None}
         if not all_bouts:
             return replace(dataset.select(**criteria), history=history)
-        sides = np.where(dataset.matches(**criteria), dataset.marks["laterality"], int(Laterality.NONDIRECTIONAL))
-        return replace(dataset, marks={**dataset.marks, "laterality": sides}, category_label=f"all, sides of {category_label}", history=history)
+        selected = dataset.matches(**criteria)
+        sides = np.where(selected, dataset.marks["laterality"], int(Laterality.NONDIRECTIONAL))
+        return replace(dataset, marks={**dataset.marks, "laterality": sides, "selected": selected}, category_label=f"all, {category_label} selected", history=history)
 
     def _fish_hours(self, fish_ids: np.ndarray) -> Optional[np.ndarray]:
         """Each fish's recording start time (h), from the table's cos/sin_daytime (NaN for a fish without events); None without them."""

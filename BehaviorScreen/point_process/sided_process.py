@@ -47,6 +47,13 @@ IPSI, CONTRA, NONDIRECTIONAL = int(Laterality.IPSILATERAL), int(Laterality.CONTR
 SIDE_NAMES = {IPSI: "ipsi", CONTRA: "contra"}
 
 
+def type_name(model: PointProcess) -> str:
+    """The bout type of a model of every bout and its type (marked_process), or of the one under it."""
+    while not hasattr(model, "type_name"):
+        model = model.base_process
+    return model.type_name
+
+
 def type_share(p_turn: np.ndarray, p_ipsi: np.ndarray, side: Optional[int]) -> np.ndarray:
     """Share of all bouts of one type (marked_process): the turns to one side (IPSI, CONTRA), the other bouts (NONDIRECTIONAL) or all (None)."""
     return {None: 1.0, NONDIRECTIONAL: 1 - p_turn, IPSI: p_turn * p_ipsi, CONTRA: p_turn * (1 - p_ipsi)}[side]
@@ -285,7 +292,91 @@ class SidedSurvivalProcess(SurvivalProcess):
         return events, {"laterality": sides}
 
 
-class SidedRenewalProcess(PointProcess):
+class GroundRenewalProcess(PointProcess):
+    """
+    A renewal process of every event (ground) and a log-likelihood of their marks, independent of the gains
+    (_mark_log_likelihood, its JAX twin on _mark_arrays): the base of the processes that give each event a type.
+    The ground's methods take the whole parameter vector (its kernel the marks' parameters too).
+    """
+
+    def set_params(self, params: np.ndarray) -> None:
+        super().set_params(params)
+        self.ground.set_params(self.params_)
+
+    def _mark_log_likelihood(self, dataset: PointProcessDataset, params: List[float]) -> float:
+        raise NotImplementedError
+
+    def _jax_mark_log_likelihood(self, params: jnp.ndarray, a: Arrays) -> jnp.ndarray:
+        raise NotImplementedError
+
+    def _mark_arrays(self, dataset: PointProcessDataset) -> Arrays:
+        raise NotImplementedError
+
+    def _nll(self, params: List[float], dataset: PointProcessDataset) -> float:
+        return self.ground._nll(params, dataset) - self._mark_log_likelihood(dataset, params)
+
+    def supports_jax(self) -> bool:
+        return True
+
+    def jax_arrays(self, dataset: PointProcessDataset) -> Arrays:
+        return Arrays({"ground": self.ground._arrays(dataset), "marks": self._mark_arrays(dataset)}, {})
+
+    def jax_drive_likelihood_terms(self, params: jnp.ndarray, a: Arrays, cells: bool = False) -> Tuple[jnp.ndarray, ...]:
+        return (self._jax_mark_log_likelihood(params, a), *self.ground.jax_drive_terms(params, a["ground"], cells))
+
+    def jax_stream_terms(self, params: jnp.ndarray, a: Arrays) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+        """stream_likelihood_terms in JAX (no excitation)."""
+        log_rates, n, exposure = self.ground.jax_stream_terms(params, a["ground"])
+        return log_rates + self._jax_mark_log_likelihood(params, a), n, exposure
+
+    def jax_nll(self, params: jnp.ndarray, a: Arrays) -> jnp.ndarray:
+        return self.ground.jax_nll(params, a["ground"]) - self._jax_mark_log_likelihood(params, a)
+
+    def mixed_effects_likelihood_terms(
+        self, dataset: PointProcessDataset, params: List[float]
+    ) -> Tuple[float, np.ndarray, np.ndarray]:
+        log_rates, N, S = self.ground.mixed_effects_likelihood_terms(dataset, params)
+        return log_rates + self._mark_log_likelihood(dataset, params), N, S
+
+    def stream_likelihood_terms(
+        self, dataset: PointProcessDataset, params: List[float]
+    ) -> Tuple[float, np.ndarray, np.ndarray]:
+        log_rates, n, S = self.ground.stream_likelihood_terms(dataset, params)
+        return log_rates + self._mark_log_likelihood(dataset, params), n, S
+
+    @property
+    def gain_scales_drive_only(self) -> bool:
+        return self.ground.gain_scales_drive_only
+
+    def drive_likelihood_terms(self, dataset: PointProcessDataset, params: List[float]) -> Tuple[float, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        constant, *terms = self.ground.drive_likelihood_terms(dataset, params)
+        return (constant + self._mark_log_likelihood(dataset, params), *terms)
+
+    def cell_drive_likelihood_terms(self, dataset: PointProcessDataset, params: List[float]) -> Tuple[float, np.ndarray, ...]:
+        constant, *terms = self.ground.cell_drive_likelihood_terms(dataset, params)
+        return (constant + self._mark_log_likelihood(dataset, params), *terms)
+
+    def interval_drive_terms(self, dataset: PointProcessDataset) -> Tuple[np.ndarray, ...]:
+        return self.ground.interval_drive_terms(dataset)
+
+    def interval_cell_drive_terms(self, dataset: PointProcessDataset) -> Tuple[np.ndarray, ...]:
+        return self.ground.interval_cell_drive_terms(dataset)
+
+    def compute_expected_rate(self, dataset: PointProcessDataset) -> np.ndarray:
+        return self.ground.compute_expected_rate(dataset)
+
+    def cumulative_integrated_intensity(self, t_events: np.ndarray, trial: float, history: Optional[np.ndarray] = None) -> np.ndarray:
+        return self.ground.cumulative_integrated_intensity(t_events, trial, history=history)
+
+    def stream_compensator_profile(self, t_ev: np.ndarray, trial: float, duration_s: float, history: Optional[np.ndarray] = None) -> Tuple[np.ndarray, np.ndarray, bool, float]:
+        return self.ground.stream_compensator_profile(t_ev, trial, duration_s, history=history)
+
+    @property
+    def uses_history(self) -> bool:
+        return True
+
+
+class SidedRenewalProcess(GroundRenewalProcess):
     """
     lambda(t, m) = rho(t - last bout) * (kernel_ipsi + kernel_contra + excitation(t - last event)),
     each event ipsi with probability kernel_ipsi / (kernel_ipsi + kernel_contra):
@@ -336,71 +427,23 @@ class SidedRenewalProcess(PointProcess):
     def set_params(self, params: np.ndarray) -> None:
         super().set_params(params)
         self.sides.set_params(self.params_[: self._n_sides])
-        self.ground.set_params(self.params_)
 
     def side_terms(self, dataset: PointProcessDataset, params: List[float]) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
         return self.sides.side_terms(dataset, list(params[: self._n_sides]))
 
-    def _side_log_likelihood(self, dataset: PointProcessDataset, params: List[float]) -> float:
+    def _mark_log_likelihood(self, dataset: PointProcessDataset, params: List[float]) -> float:
         _, log_odds, is_ipsi = self.side_terms(dataset, params)
         return -float(np.sum(np.logaddexp(0, np.where(is_ipsi, -log_odds, log_odds))))
 
-    def _nll(self, params: List[float], dataset: PointProcessDataset) -> float:
-        return self.ground._nll(params, dataset) - self._side_log_likelihood(dataset, params)
-
-    def supports_jax(self) -> bool:
-        return True
-
-    def jax_arrays(self, dataset: PointProcessDataset) -> Arrays:
-        return Arrays({"ground": self.ground._arrays(dataset), "sides": self.sides.jax_side_arrays(dataset)}, {})
+    def _mark_arrays(self, dataset: PointProcessDataset) -> Arrays:
+        return self.sides.jax_side_arrays(dataset)
 
     def jax_side_terms(self, params: jnp.ndarray, a: Arrays) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
-        return self.sides.jax_side_terms(params[: self._n_sides], a["sides"])
+        return self.sides.jax_side_terms(params[: self._n_sides], a["marks"])
 
-    def _jax_side_log_likelihood(self, params: jnp.ndarray, a: Arrays) -> jnp.ndarray:
+    def _jax_mark_log_likelihood(self, params: jnp.ndarray, a: Arrays) -> jnp.ndarray:
         fish, log_odds, is_ipsi = self.jax_side_terms(params, a)
-        return -jnp.sum(jnp.where(fish < a["sides"]["num_fish"], jnp.logaddexp(0.0, jnp.where(is_ipsi, -log_odds, log_odds)), 0.0))
-
-    def jax_drive_likelihood_terms(self, params: jnp.ndarray, a: Arrays, cells: bool = False) -> Tuple[jnp.ndarray, ...]:
-        return (self._jax_side_log_likelihood(params, a), *self.ground.jax_drive_terms(params, a["ground"], cells))
-
-    def jax_stream_terms(self, params: jnp.ndarray, a: Arrays) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
-        """stream_likelihood_terms in JAX (no excitation)."""
-        log_rates, n, exposure = self.ground.jax_stream_terms(params, a["ground"])
-        return log_rates + self._jax_side_log_likelihood(params, a), n, exposure
-
-    def jax_nll(self, params: jnp.ndarray, a: Arrays) -> jnp.ndarray:
-        return self.ground.jax_nll(params, a["ground"]) - self._jax_side_log_likelihood(params, a)
-
-    def mixed_effects_likelihood_terms(
-        self, dataset: PointProcessDataset, params: List[float]
-    ) -> Tuple[float, np.ndarray, np.ndarray]:
-        log_rates, N, S = self.ground.mixed_effects_likelihood_terms(dataset, params)
-        return log_rates + self._side_log_likelihood(dataset, params), N, S
-
-    def stream_likelihood_terms(
-        self, dataset: PointProcessDataset, params: List[float]
-    ) -> Tuple[float, np.ndarray, np.ndarray]:
-        log_rates, n, S = self.ground.stream_likelihood_terms(dataset, params)
-        return log_rates + self._side_log_likelihood(dataset, params), n, S
-
-    @property
-    def gain_scales_drive_only(self) -> bool:
-        return self.ground.gain_scales_drive_only
-
-    def drive_likelihood_terms(self, dataset: PointProcessDataset, params: List[float]) -> Tuple[float, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        constant, *terms = self.ground.drive_likelihood_terms(dataset, params)
-        return (constant + self._side_log_likelihood(dataset, params), *terms)
-
-    def cell_drive_likelihood_terms(self, dataset: PointProcessDataset, params: List[float]) -> Tuple[float, np.ndarray, ...]:
-        constant, *terms = self.ground.cell_drive_likelihood_terms(dataset, params)
-        return (constant + self._side_log_likelihood(dataset, params), *terms)
-
-    def interval_drive_terms(self, dataset: PointProcessDataset) -> Tuple[np.ndarray, ...]:
-        return self.ground.interval_drive_terms(dataset)
-
-    def interval_cell_drive_terms(self, dataset: PointProcessDataset) -> Tuple[np.ndarray, ...]:
-        return self.ground.interval_cell_drive_terms(dataset)
+        return -jnp.sum(jnp.where(fish < a["marks"]["num_fish"], jnp.logaddexp(0.0, jnp.where(is_ipsi, -log_odds, log_odds)), 0.0))
 
     def ipsi_probability(self, t: np.ndarray, trial: np.ndarray) -> np.ndarray:
         return self.sides.ipsi_probability(t, trial)
@@ -412,16 +455,6 @@ class SidedRenewalProcess(PointProcess):
             return total
         p_ipsi = self.ipsi_probability(dataset.t_centers[None, :], np.arange(dataset.num_trials)[:, None])
         return total * (p_ipsi if side == IPSI else 1 - p_ipsi)
-
-    def cumulative_integrated_intensity(self, t_events: np.ndarray, trial: float, history: Optional[np.ndarray] = None) -> np.ndarray:
-        return self.ground.cumulative_integrated_intensity(t_events, trial, history=history)
-
-    def stream_compensator_profile(self, t_ev: np.ndarray, trial: float, duration_s: float, history: Optional[np.ndarray] = None) -> Tuple[np.ndarray, np.ndarray, bool, float]:
-        return self.ground.stream_compensator_profile(t_ev, trial, duration_s, history=history)
-
-    @property
-    def uses_history(self) -> bool:
-        return True
 
     def simulate_stream(
         self, dataset: PointProcessDataset, t_idx: int, gain: Union[float, np.ndarray], rng: np.random.Generator,

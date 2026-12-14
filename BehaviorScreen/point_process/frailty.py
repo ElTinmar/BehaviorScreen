@@ -1188,6 +1188,30 @@ class Frailty(_GainWrapper):
         return t_grid, np.average(curves, axis=0, weights=weights)
 
 
+def log_binary_mixture(
+    dataset: PointProcessDataset, fish: np.ndarray, log_odds: np.ndarray, preferred: np.ndarray, s: float, mode: np.ndarray,
+    nodes: np.ndarray, log_weights: np.ndarray,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    Per fish, log of the integral over u ~ N(0, s^2) of its events' probabilities of being preferred with log odds
+    + u, over the same at u = 0 (a fish effect on binary marks: SideFrailty's side preference); the posterior
+    modes, where the next call's Newton starts (mode, or 0 if it has another length).
+    """
+    to_fish = dataset.cached(("events_to_fish", hash(fish.tobytes())), lambda: csr_matrix(
+        (np.ones(len(fish)), (fish, np.arange(len(fish)))), shape=(dataset.num_fish, len(fish))
+    ))
+    sign = np.where(preferred, 1.0, -1.0)
+    log_f = lambda u: to_fish @ log_sigmoid(sign[:, None] * (log_odds[:, None] + u[fish]))
+
+    def derivatives(u: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        other = expit(-sign * (log_odds + u[fish]))
+        return to_fish @ (sign * other), -(to_fish @ (other * (1 - other)))
+
+    mode = mode if len(mode) == dataset.num_fish else np.zeros(dataset.num_fish)
+    log_f0 = log_f(np.zeros((dataset.num_fish, 1)))  # the base model already has them at u = 0
+    return log_normal_mixture(lambda u: log_f(u) - log_f0, derivatives, s, nodes, log_weights, mode)
+
+
 def log_normal_mixture(
     log_f: Callable[[np.ndarray], np.ndarray], derivatives: Callable[[np.ndarray], Tuple[np.ndarray, np.ndarray]],
     s: float, nodes: np.ndarray, log_weights: np.ndarray, mode: np.ndarray, tol: float = 1e-10,
@@ -1551,7 +1575,7 @@ class SideFrailty(Frailty):
         self._mode = np.zeros(0)  # posterior side shifts of the last fit's fish: where the next Newton starts
         self.name = f"{gains.prefix}{gains.word}SideMixedEffects{self._suffix}[{base_process.name}]{gains.suffix}"
         side = (r"P_{preferred} = \sigma(\log D + u_f)" if isinstance(base_process, SidedSurvivalProcess)
-                else r"P_{ipsi | turn} = \sigma(z_{side} + u_f)" if hasattr(base_process, "turn_probability")
+                else r"P_{ipsi | type} = \sigma(z_{side} + u_f)" if hasattr(base_process, "type_probability")
                 else r"P_{ipsi} = \sigma(\log(\lambda_{ipsi}/\lambda_{contra}) + u_f)")
         self.latex_formula = (
             rf"${gain_formula(base_process, trial_gain, ceiling, engagement, active_state)},\ {gains.latex},\ "
@@ -1567,20 +1591,7 @@ class SideFrailty(Frailty):
     def _log_mixture(
         self, dataset: PointProcessDataset, fish: np.ndarray, log_odds: np.ndarray, preferred: np.ndarray, s: float, mode: np.ndarray,
     ) -> Tuple[np.ndarray, np.ndarray]:
-        """Per fish, log of the integral over u ~ N(0, s^2) of its events' probabilities with log odds + u, over the same at u = 0; the posterior modes (Newton starts from mode)."""
-        to_fish = dataset.cached(("side_events_to_fish", len(fish)), lambda: csr_matrix(
-            (np.ones(len(fish)), (fish, np.arange(len(fish)))), shape=(dataset.num_fish, len(fish))
-        ))
-        sign = np.where(preferred, 1.0, -1.0)
-        log_f = lambda u: to_fish @ log_sigmoid(sign[:, None] * (log_odds[:, None] + u[fish]))
-
-        def derivatives(u: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
-            other = expit(-sign * (log_odds + u[fish]))
-            return to_fish @ (sign * other), -(to_fish @ (other * (1 - other)))
-
-        mode = mode if len(mode) == dataset.num_fish else np.zeros(dataset.num_fish)
-        log_f0 = log_f(np.zeros((dataset.num_fish, 1)))  # the base model already has them at u = 0
-        return log_normal_mixture(lambda u: log_f(u) - log_f0, derivatives, s, self._nodes, self._log_weights, mode)
+        return log_binary_mixture(dataset, fish, log_odds, preferred, s, mode, self._nodes, self._log_weights)
 
     def _nll(self, params: List[float], dataset: PointProcessDataset) -> float:
         fish, log_odds, preferred = self.base_process.side_terms(dataset, self._base_params(params))
@@ -1624,8 +1635,8 @@ class SideFrailty(Frailty):
             return total
         t, m = dataset.t_centers[None, :], np.arange(dataset.num_trials)[:, None]
         p_ipsi = self.ipsi_probability(t, m)
-        if hasattr(self.base_process, "turn_probability"):  # bouts of which only the turns have a side (marked_process)
-            return total * type_share(self.base_process.turn_probability(t, m), p_ipsi, side)
+        if hasattr(self.base_process, "type_probability"):  # bouts of which only those of a type have a side (marked_process)
+            return total * type_share(self.base_process.type_probability(t, m), p_ipsi, side)
         return total * (p_ipsi if side == IPSI else 1 - p_ipsi)
 
     def _fish_draws(
@@ -1638,9 +1649,9 @@ class SideFrailty(Frailty):
         return list(zip(self._engaged(list(gains), dataset, rng), rng.normal(0.0, self.params_[self._side_idx], num_fish)))
 
     def simulate_stream(self, dataset: PointProcessDataset, t_idx: int, draw: Tuple[float, float], rng: np.random.Generator, **history: np.ndarray) -> Union[np.ndarray, Tuple[np.ndarray, dict]]:
+        """draw: the fish's gain (Frailty's, an active state's path drawn there too) and side shift."""
         gain, u = draw
-        gain = np.atleast_1d(gain)[t_idx % np.size(gain)]
-        return self.base_process.simulate_stream(dataset, t_idx, self._stream_gain(gain, rng), rng, side_shift=u, **history)
+        return super().simulate_stream(dataset, t_idx, gain, rng, side_shift=u, **history)
 
 
 class BaselineFrailty(_GainWrapper):

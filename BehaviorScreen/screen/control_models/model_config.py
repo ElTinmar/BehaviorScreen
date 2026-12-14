@@ -1,5 +1,6 @@
 """Experiments: the dataset each one is built from and the candidate models, in a fixed order."""
 
+from dataclasses import replace
 from typing import Any, Callable, Dict, List, Optional, Sequence, Union
 
 from megabouts.utils import bouts_category_name_short
@@ -14,7 +15,7 @@ from BehaviorScreen.point_process.frailty import (
     ZeroInflatedGammaMixedEffectsProcess,
 )
 from BehaviorScreen.screen.loader import BehavioralDataLoader
-from BehaviorScreen.point_process.marked_process import LogOdds, MarkedPoissonProcess, MarkedRenewalProcess, TurnSideFrailty
+from BehaviorScreen.point_process.marked_process import LogOdds, MarkedPoissonProcess, MarkedRenewalProcess, TurnSideFrailty, TypedRenewalProcess, TypeFrailty
 from BehaviorScreen.point_process.point_process import PointProcess
 from BehaviorScreen.point_process.poisson_process import (
     PoissonProcess,
@@ -171,6 +172,27 @@ def marked_models() -> List[PointProcess]:
     ]
 
 
+def omr_forward_models() -> List[PointProcess]:
+    """
+    Every bout during forward gratings as one renewal process (the OMR forward rate) whose bouts are forward
+    swims with log odds that change after onset and last (onset_step); without a fish effect, with a fish
+    gain, a trial gain as well, fish that differ in how often they swim forward, and the time of day.
+    """
+    def rate() -> RateKernel:  # every bout's: B of the bouts' rate with recovery, above the forward swims'
+        kernel = RateKernelFactory.omr_forward()
+        return replace(kernel, initial_guesses=[2.0, *kernel.initial_guesses[1:]], bounds=[(0.01, 50.0), *kernel.bounds[1:]])
+
+    bouts = lambda kernel=rate, kind=LogOdds.onset_step: TypedRenewalProcess(kernel(), kind(), RenewalKernelFactory.weibull_recovery(), "forward")
+    return [
+        bouts(flat, LogOdds.constant),
+        bouts(),
+        gamma(bouts()),
+        gamma(bouts(), trial_gain=True),
+        TypeFrailty(bouts(), trial_gain=True),
+        TypeFrailty(bouts(), trial_gain=True, time_of_day=True),
+    ]
+
+
 def sided_survival(kernel: RateKernel) -> SidedSurvivalProcess:
     """Escapes to either side as competing risks; D: odds of escaping away (contra)."""
     return SidedSurvivalProcess(kernel)
@@ -316,6 +338,7 @@ def get_model_config() -> Dict[str, dict]:
     )
     gratings = ["grating right", "grating left"]
     marked = marked_models()
+    forward = omr_forward_models()
 
     return {
         "prey_capture_ipsi": experiment(
@@ -507,6 +530,10 @@ def get_model_config() -> Dict[str, dict]:
             dataset(LATERAL_TURNS, [IPSI, CONTRA], 9.0, epoch_name=gratings),
             sided_models(RateKernelFactory.omr_lateral, RateKernelFactory.omr_lateral, renewal=True, renewal_ipsi=RateKernelFactory.omr_lateral_ipsi)
             + sided_hour_rungs(RateKernelFactory.omr_lateral, RateKernelFactory.omr_lateral, renewal_ipsi=RateKernelFactory.omr_lateral_ipsi),
+        ),
+        # every bout during forward gratings, and whether it is a forward swim
+        "omr_forward_bouts": experiment(
+            dataset(FORWARD_SWIMS, NONDIRECTIONAL, 9.0, epoch_name="grating forward", all_bouts=True), forward, null=forward[0],
         ),
         "okr": experiment(
             dataset(OKR_SWIMS, [IPSI, CONTRA], 9.0, stim=Stim.OKR), sided_models(flat, flat, renewal=True) + sided_hour_rungs(flat, flat),

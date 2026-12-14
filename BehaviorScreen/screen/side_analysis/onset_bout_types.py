@@ -1,6 +1,6 @@
 """
-Whether a sided experiment's stimulus changes how often fish swim or which bouts they do: the rate of every
-bout, of the ipsi and contra events (its turns) and of the other bouts against time since onset, each over its
+Whether an experiment's stimulus changes how often fish swim or which bouts they do: the rate of every
+bout, of the ipsi and contra events (its turns; or of its events, unsided) and of the other bouts against time since onset, each over its
 baseline (the second half of the trial), and the share of each kind among all bouts. If the total only dips
 while the ipsi share peaks, the ipsi bump is a change of bout type, not extra bouts (marked_process). Shown
 over the first SHOWN_S s at BIN_S and over the whole trial at TRIAL_BIN_S, for effects that build up.
@@ -21,19 +21,18 @@ from BehaviorScreen.screen.control_models.model_config import get_model_config
 from BehaviorScreen.screen.side_analysis.expected_counts import control_dataset
 
 BIN_S, SHOWN_S, TRIAL_BIN_S = 0.02, 3.0, 0.25
-COLORS = {"all": "black", "ipsi": "tab:orange", "contra": "tab:blue", "other": "tab:gray"}
+COLORS = {"all": "black", "ipsi": "tab:orange", "contra": "tab:blue", "events": "tab:green", "other": "tab:gray"}
 
 
 def bout_times(dataset: PointProcessDataset) -> Dict[str, np.ndarray]:
-    """Every bout in the trial window, by kind: all, ipsi and contra events, the other bouts."""
+    """Every bout in the trial window, by kind: all, the events (ipsi and contra if they have sides), the other bouts."""
     within = lambda times: times[(times >= 0) & (times < dataset.duration_s)]
     side = dataset.marks["laterality"]
-    return {
-        "all": within(dataset.history.event_times),
-        "ipsi": within(dataset.event_times[side == IPSI]),
-        "contra": within(dataset.event_times[side == CONTRA]),
-        "other": np.concatenate([within(dataset.other_times(f, t)) for f, t, _ in dataset.iter_streams()]),
-    }
+    sided = np.isin(side, [IPSI, CONTRA]).all()
+    events = {"ipsi": within(dataset.event_times[side == IPSI]), "contra": within(dataset.event_times[side == CONTRA])} if sided else {
+        "events": within(dataset.event_times)}
+    others = np.concatenate([within(dataset.other_times(f, t)) for f, t, _ in dataset.iter_streams()])
+    return {"all": within(dataset.history.event_times), **events, "other": others}
 
 
 def rates(times: Dict[str, np.ndarray], n_streams: int, edges: np.ndarray) -> pd.DataFrame:
@@ -63,7 +62,7 @@ def plot(times: Dict[str, np.ndarray], n_streams: int, duration_s: float, title:
     for row, (shown, step) in zip(axes, [(min(SHOWN_S, duration_s), BIN_S), (duration_s, TRIAL_BIN_S)]):
         binned = rates(times, n_streams, np.arange(0.0, shown + step / 2, step))
         share = binned.drop(columns="all").div(binned["all"], axis=0)
-        for kind, color in COLORS.items():
+        for kind, color in ((k, c) for k, c in COLORS.items() if k in times):
             row[0].plot(binned.index, binned[kind], color=color, label=kind, drawstyle="steps-post")
             row[1].plot(binned.index, binned[kind] / baseline[kind], color=color, label=kind, drawstyle="steps-post")
             if kind != "all":
@@ -80,8 +79,6 @@ def plot(times: Dict[str, np.ndarray], n_streams: int, duration_s: float, title:
 
 def main(experiment: str, data_root: Path, out: Path) -> None:
     dataset = control_dataset(data_root, get_model_config()[experiment])
-    if not np.isin(dataset.marks["laterality"], [IPSI, CONTRA]).all():
-        raise SystemExit(f"{experiment}: its events are not ipsi and contra (a sided experiment, e.g. phototaxis, omr_lateral, prey_capture)")
     times = bout_times(dataset)
     n_streams = int(dataset.fish_trial_mask.sum())
     print(window_table(times, n_streams, dataset.duration_s).to_string())
@@ -90,7 +87,7 @@ def main(experiment: str, data_root: Path, out: Path) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("experiment", help="A sided experiment of model_config, e.g. phototaxis, omr_lateral, prey_capture.")
+    parser.add_argument("experiment", help="An experiment of model_config whose events are some of the bouts, e.g. phototaxis, omr_lateral, prey_capture, omr_forward.")
     parser.add_argument("-d", "--data-root", type=Path, required=True, help="Folder of bouts_all.csv, valid_trials_all.csv and qc_all.csv.")
     parser.add_argument("-o", "--out", type=Path, default=Path("onset_bout_types.png"))
     args = parser.parse_args()

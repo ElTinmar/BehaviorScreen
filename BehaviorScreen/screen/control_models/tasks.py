@@ -27,8 +27,9 @@ from BehaviorScreen.point_process.frailty_analysis import (
 from BehaviorScreen.point_process.inference import ModelComparator
 from BehaviorScreen.point_process.io import save_csv, save_fig
 from BehaviorScreen.point_process.point_process import PointProcess
-from BehaviorScreen.point_process.side_diagnostics import plot_side_diagnostics
-from BehaviorScreen.point_process.sided_process import CONTRA, IPSI, NONDIRECTIONAL, SIDE_NAMES, SideView, sided_base
+from BehaviorScreen.point_process.marked_process import TypeView
+from BehaviorScreen.point_process.side_diagnostics import plot_side_diagnostics, type_model
+from BehaviorScreen.point_process.sided_process import CONTRA, IPSI, NONDIRECTIONAL, SIDE_NAMES, SideView, sided_base, type_name
 
 # (subdirectory, figure name, plot function, keyword arguments)
 DATASET_PLOTS = [
@@ -244,6 +245,8 @@ def plot_model(dataset: PointProcessDataset, model: PointProcess, out_dir: Path)
     save_fig(fig, out_dir, "trial_traces")
     if sided_base(model) is not None:
         plot_sides(dataset, model, out_dir)
+    elif type_model(model) is not None:
+        plot_types(dataset, model, out_dir)
     plt.close("all")
 
 
@@ -257,11 +260,11 @@ def plot_rungs(models: list, dataset: PointProcessDataset, model_dir: Path, n_jo
 
 # Name pieces -> folder tokens, in folder order; each token at most once.
 FOLDER_TOKENS = [
-    (r"^ZeroInflated", "zi"), (r"GammaTurnSideMixedEffects", "turn_side_gain"), (r"GammaSideMixedEffects", "side_gain"), (r"GammaMixedEffects", "gain"),
+    (r"^ZeroInflated", "zi"), (r"GammaTurnSideMixedEffects", "turn_side_gain"), (r"GammaTypeMixedEffects", "type_gain"), (r"GammaSideMixedEffects", "side_gain"), (r"GammaMixedEffects", "gain"),
     (r"LognormalSideMixedEffects", "side_lngain"), (r"LognormalMixedEffects", "lngain"),
     (r"DiscreteSideMixedEffects", "side_dgain"), (r"DiscreteMixedEffects", "dgain"),
     (r"BaselineOnly", "baseline_gain"), (r"\+Trial", "trial"), (r"\+Hour", "hour"), (r"SidedSurvival", "sided_survival"),
-    (r"(?<!Sided)Survival ", "survival"), (r"Marked", "marked"), (r"Renewal", "renewal"), (r"MarkedPoisson", "poisson"), (r"Hawkes", "hawkes"),
+    (r"(?<!Sided)Survival ", "survival"), (r"Marked", "marked"), (r"Typed", "typed"), (r"Renewal", "renewal"), (r"MarkedPoisson", "poisson"), (r"Hawkes", "hawkes"),
     (r"Saturating", "sat"), (r"\+Ceiling", "ceil"), (r"\+Engagement", "eng"), (r"\+Active", "act"),
 ]
 
@@ -347,6 +350,15 @@ def plot_sides(dataset: PointProcessDataset, model: PointProcess, model_dir: Pat
         fig, _ = ModelPlotter.plot_histogram(dataset=events, model=view)
         save_fig(fig, model_dir, f"histogram_surface_{side_name}")
     save_fig(plot_side_diagnostics(dataset, model), model_dir, "side_diagnostics")
+
+
+def plot_types(dataset: PointProcessDataset, model: PointProcess, model_dir: Path) -> None:
+    """The rate surfaces of the bouts of a typed model's type and of the others against the fitted rates; the type's calibration by time, trial and fish."""
+    for selected, name in [(True, type_name(model)), (False, "other")]:
+        events = replace(dataset.select(selected=int(selected)), category_label=name)
+        fig, _ = ModelPlotter.plot_histogram(dataset=events, model=TypeView(model, selected, dataset))
+        save_fig(fig, model_dir, f"histogram_surface_{name}")
+    save_fig(plot_side_diagnostics(dataset, model), model_dir, "type_diagnostics")
 
 
 def save_best_model(config: dict, model: PointProcess, model_dir: Path) -> None:

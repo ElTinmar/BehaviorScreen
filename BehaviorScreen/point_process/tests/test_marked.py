@@ -4,7 +4,7 @@ import pytest
 
 from BehaviorScreen.point_process.dataset import PointProcessDataset
 from BehaviorScreen.point_process.frailty import SideFrailty
-from BehaviorScreen.point_process.marked_process import NONDIRECTIONAL, LogOdds, MarkedPoissonProcess, MarkedRenewalProcess, TurnSideFrailty
+from BehaviorScreen.point_process.marked_process import NONDIRECTIONAL, LogOdds, MarkedPoissonProcess, MarkedRenewalProcess, TurnSideFrailty, TypedRenewalProcess, TypeFrailty
 from BehaviorScreen.point_process.poisson_process import RateKernelFactory
 from BehaviorScreen.point_process.renewal_process import RenewalKernelFactory
 from BehaviorScreen.point_process.sided_process import IPSI
@@ -24,7 +24,7 @@ def design(rng: np.random.Generator, n_fish: int, n_trials: int = 10) -> PointPr
     common = dict(fish_trial_mask=np.ones((n_fish, n_trials), bool), fish_ids=np.arange(n_fish), duration_s=24.0)
     before = PointProcessDataset(event_times=-rng.uniform(0.5, 3.0, fish.size), event_trials_idx=trial.ravel(), event_fish_idx=fish.ravel(), **common)
     none = np.zeros(0, int)
-    return PointProcessDataset(event_times=np.zeros(0), event_trials_idx=none, event_fish_idx=none, marks={"laterality": none}, history=before, **common)
+    return PointProcessDataset(event_times=np.zeros(0), event_trials_idx=none, event_fish_idx=none, marks={"laterality": none, "selected": none.astype(bool)}, history=before, **common)
 
 
 def simulated(rng: np.random.Generator, n_fish: int = 40) -> tuple:
@@ -99,3 +99,34 @@ def test_a_gain_on_the_whole_rate_as_the_drive_is_the_same_model(options: dict) 
     assert wrapped.supports_jax() and wrapped.nll(start, dataset) == pytest.approx(wrapped._nll(list(start), dataset), rel=1e-9)
     if not (options.get("engagement") or options.get("active_state")):
         assert wrapped.nll(start, dataset) == pytest.approx(TurnSideFrailty(model(), **options).nll(start, dataset), rel=1e-9)
+
+
+FORWARD = {"B": 3.0, "f_dip": 0.5, "t_dip": 0.2, "k_dip": 1.0, "alpha_B": 0.0, "forward_z0": -0.5, "forward_alpha": 0.0, "forward_A": 1.2,
+           "forward_alpha_A": 0.0, "forward_tau": 1.5, "tau_refractory": 0.45, "k_refractory": 4.0, "r_dispersion": 4.0, "s_forward": 0.5}
+
+
+def forward(**kw: object) -> TypedRenewalProcess:
+    return TypedRenewalProcess(RateKernelFactory.onset_dip(), LogOdds.onset_step(), RenewalKernelFactory.weibull_recovery(), "forward", **kw)
+
+
+def test_a_type_without_sides_is_recovered_with_its_fish_effect() -> None:
+    rng = np.random.default_rng(7)
+    truth = TypeFrailty(forward())
+    truth.set_params(np.array([FORWARD[n] for n in truth.param_names]))
+    dataset = truth.simulate_dataset(design(rng, 40), rng)
+    assert set(np.unique(dataset.marks["laterality"])) == {NONDIRECTIONAL} and 0.3 < dataset.marks["selected"].mean() < 0.7
+    fitted = TypeFrailty(forward())
+    start = np.array(fitted.initial_guesses)
+    assert fitted.supports_jax() and fitted.nll(start, dataset) == pytest.approx(fitted._nll(list(start), dataset), rel=1e-9)
+    fitted.fit(dataset)
+    got = dict(zip(fitted.param_names, fitted.params_))
+    for name, tolerance in {"forward_A": 0.3, "forward_tau": 0.6, "s_forward": 0.15, "tau_refractory": 0.05}.items():
+        assert got[name] == pytest.approx(FORWARD[name], abs=tolerance), name
+
+
+def test_typed_gains_on_the_drive_are_the_same_model() -> None:
+    _, dataset = simulated(np.random.default_rng(8), n_fish=10)  # its turns as the type
+    for options in (dict(trial_gain=True), dict(trial_gain=True, engagement=True), dict(active_state=True)):
+        wrapped = TypeFrailty(forward(gain_on_drive=True), **options)
+        start = np.array(wrapped.initial_guesses)
+        assert wrapped.nll(start, dataset) == pytest.approx(wrapped._nll(list(start), dataset), rel=1e-9), options
