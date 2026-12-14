@@ -157,3 +157,6 @@ def test_the_rates_predicted_from_each_fish_s_bouts_split_into_its_bout_types() 
     for side in (IPSI, CONTRA, NONDIRECTIONAL):
         observed = dataset.select(laterality=side).time_trial_histogram_hz.sum()
         assert wrapped.conditional_rate(dataset, side=side).sum() == pytest.approx(observed, rel=0.05), side
+    turns_only = SideFrailty(model(gain_on_drive=True), trial_gain=True)
+    turns_only.set_params(wrapped.params_[:-1])
+    assert np.all(wrapped.side_share_cv2(dataset, IPSI) > turns_only.side_share_cv2(dataset, IPSI))  # the turn propensity's spread too

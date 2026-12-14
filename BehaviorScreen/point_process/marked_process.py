@@ -435,6 +435,11 @@ class TurnSideFrailty(_TypeEffect, SideFrailty):
         t, m = dataset.t_centers[None, :], np.arange(dataset.num_trials)[:, None]
         return super().compute_expected_rate(dataset) * type_share(self.type_probability(t, m), self.ipsi_probability(t, m), side)
 
+    def side_share_cv2(self, dataset: PointProcessDataset, side: int) -> np.ndarray:
+        """Squared CV across fish of the share of all bouts that are turns to one side: their side preference's and turn propensity's, independent."""
+        q, w = self.type_at_nodes(dataset.t_centers[None, :], np.arange(dataset.num_trials)[:, None])
+        return (1 + super().side_share_cv2(dataset, side)) * (q**2 @ w) / (q @ w) ** 2 - 1
+
     def simulate_stream(self, dataset: PointProcessDataset, t_idx: int, draw: Tuple[float, float, float], rng: np.random.Generator, **history: np.ndarray) -> Tuple[np.ndarray, dict]:
         gain, u, v = draw
         return Frailty.simulate_stream(self, dataset, t_idx, gain, rng, side_shift=u, type_shift=v, **history)
