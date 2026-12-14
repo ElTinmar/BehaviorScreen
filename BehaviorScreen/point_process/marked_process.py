@@ -50,8 +50,8 @@ class LogOdds:
                           initial_guesses=[0.0, 0.0], bounds=[(-10.0, 10.0), (-1.0, 1.0)], latex_formula=r"$z = z_0 + \alpha m$")
 
     @staticmethod
-    def onset_pulse() -> RateKernel:
-        """z0 + alpha m + A e^(alpha_A m) pulse(t; t_peak, k): a transient after onset (peak_normalized_pulse), A of either sign."""
+    def onset_pulse(A_init: float = 1.5) -> RateKernel:
+        """z0 + alpha m + A e^(alpha_A m) pulse(t; t_peak, k): a transient after onset (peak_normalized_pulse), A of either sign (A_init: its expected sign)."""
 
         def _func(t: np.ndarray, trial: np.ndarray, p: List[float]) -> np.ndarray:
             z0, alpha, A, alpha_A, t_peak, k = p
@@ -59,7 +59,7 @@ class LogOdds:
 
         return RateKernel(
             name="OnsetPulse", func=_func, param_names=["z0", "alpha", "A", "alpha_A", "t_peak", "k"],
-            initial_guesses=[0.0, 0.0, 1.5, 0.0, 0.2, 1.5],
+            initial_guesses=[0.0, 0.0, A_init, 0.0, 0.2, 1.5],
             bounds=[(-10.0, 10.0), (-1.0, 1.0), (-10.0, 10.0), (-1.0, 1.0), (0.02, 3.0), (0.3, 20.0)],
             latex_formula=r"$z = z_0 + \alpha m + A e^{\alpha_A m} p(t; t_{peak}, k)$",
         )

@@ -171,6 +171,25 @@ def marked_models() -> List[PointProcess]:
     ]
 
 
+def omr_lateral_models() -> List[PointProcess]:
+    """
+    Every bout during lateral gratings as one renewal process with a brief dip at onset, whose bouts are
+    turns (RT, HAT) with log odds that dip after onset (onset_pulse, A < 0) and, if turns, ipsi with log odds
+    z0 (the lasting bias toward the motion) plus a transient after onset (onset_pulse); without a fish effect,
+    with a fish gain and side preference, a trial gain as well, fish that differ in how often they turn, and
+    the time of day.
+    """
+    bouts = lambda: marked_renewal(RateKernelFactory.onset_dip(), LogOdds.onset_pulse(A_init=-0.3), LogOdds.onset_pulse(A_init=0.4))
+    return [
+        marked_renewal(flat(), LogOdds.constant(), LogOdds.constant()),
+        bouts(),
+        side_gamma(bouts()),
+        side_gamma(bouts(), trial_gain=True),
+        TurnSideFrailty(bouts(), trial_gain=True),
+        TurnSideFrailty(bouts(), trial_gain=True, time_of_day=True),
+    ]
+
+
 def omr_forward_models() -> List[PointProcess]:
     """
     Every bout during forward gratings as one renewal process with a brief dip at onset (onset_dip: the bouts
@@ -336,6 +355,7 @@ def get_model_config() -> Dict[str, dict]:
     gratings = ["grating right", "grating left"]
     marked = marked_models()
     forward = omr_forward_models()
+    lateral = omr_lateral_models()
 
     return {
         "prey_capture_ipsi": experiment(
@@ -528,6 +548,8 @@ def get_model_config() -> Dict[str, dict]:
             sided_models(RateKernelFactory.omr_lateral, RateKernelFactory.omr_lateral, renewal=True, renewal_ipsi=RateKernelFactory.omr_lateral_ipsi)
             + sided_hour_rungs(RateKernelFactory.omr_lateral, RateKernelFactory.omr_lateral, renewal_ipsi=RateKernelFactory.omr_lateral_ipsi),
         ),
+        # every bout during lateral gratings, whether it is a turn and to which side
+        "omr_lateral_bouts": experiment(dataset(LATERAL_TURNS, [IPSI, CONTRA], 9.0, epoch_name=gratings, all_bouts=True), lateral, null=lateral[0]),
         # every bout during forward gratings, and whether it is a forward swim
         "omr_forward_bouts": experiment(
             dataset(FORWARD_SWIMS, NONDIRECTIONAL, 9.0, epoch_name="grating forward", all_bouts=True), forward, null=forward[0],

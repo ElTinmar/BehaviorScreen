@@ -291,6 +291,10 @@
   "initial": 16116.770659325284,
   "moved": 15548.722883834524
  },
+ "GammaSideMixedEffects+Trial[MarkedRenewal[OnsetDip, history: WeibullRecovery, turns: OnsetPulse, sides: OnsetPulse]]": {
+  "initial": 16433.792878014177,
+  "moved": 16136.658557450499
+ },
  "GammaSideMixedEffects+Trial[MarkedRenewal[OnsetDip, history: WeibullRecovery, turns: Trend, sides: OnsetPulse]]": {
   "initial": 16444.013097301766,
   "moved": 16167.838862667015
@@ -326,6 +330,10 @@
  "GammaSideMixedEffects+Trial[Sided[PreyCapture(Peak_Baseline_Ripple) | Homogeneous \u03bb]]": {
   "initial": 12231.602177577675,
   "moved": 12254.579102353371
+ },
+ "GammaSideMixedEffects[MarkedRenewal[OnsetDip, history: WeibullRecovery, turns: OnsetPulse, sides: OnsetPulse]]": {
+  "initial": 16990.727673088484,
+  "moved": 16776.972809255407
  },
  "GammaSideMixedEffects[MarkedRenewal[OnsetDip, history: WeibullRecovery, turns: Trend, sides: OnsetPulse]]": {
   "initial": 17000.947892376076,
@@ -379,9 +387,17 @@
   "initial": 13511.80867525496,
   "moved": 13719.475051893456
  },
+ "GammaTurnSideMixedEffects+Trial+Hour[MarkedRenewal[OnsetDip, history: WeibullRecovery, turns: OnsetPulse, sides: OnsetPulse]]": {
+  "initial": 13513.595412848777,
+  "moved": 13734.851289390193
+ },
  "GammaTurnSideMixedEffects+Trial+Hour[MarkedRenewal[Saturating OnsetDip, history: WeibullRecovery, turns: Trend, sides: OnsetPulse]]": {
   "initial": 13535.413413792321,
   "moved": 13764.10311304118
+ },
+ "GammaTurnSideMixedEffects+Trial[MarkedRenewal[OnsetDip, history: WeibullRecovery, turns: OnsetPulse, sides: OnsetPulse]]": {
+  "initial": 13513.595412848777,
+  "moved": 13732.705386010206
  },
  "GammaTypeMixedEffects+Trial+Hour[TypedRenewal[OnsetDip, history: WeibullRecovery, forward: OnsetStep]]": {
   "initial": 9556.794316974878,
@@ -402,6 +418,10 @@
  "MarkedRenewal[Homogeneous \u03bb, history: WeibullRecovery, turns: Constant, sides: Constant]": {
   "initial": 17403.92796703109,
   "moved": 17562.770483477092
+ },
+ "MarkedRenewal[OnsetDip, history: WeibullRecovery, turns: OnsetPulse, sides: OnsetPulse]": {
+  "initial": 26266.143937846915,
+  "moved": 31104.188259866147
  },
  "MarkedRenewal[OnsetDip, history: WeibullRecovery, turns: Trend, sides: OnsetPulse]": {
   "initial": 26285.898297235894,
