@@ -1,6 +1,5 @@
 """Experiments: the dataset each one is built from and the candidate models, in a fixed order."""
 
-from dataclasses import replace
 from typing import Any, Callable, Dict, List, Optional, Sequence, Union
 
 from megabouts.utils import bouts_category_name_short
@@ -174,15 +173,13 @@ def marked_models() -> List[PointProcess]:
 
 def omr_forward_models() -> List[PointProcess]:
     """
-    Every bout during forward gratings as one renewal process (the OMR forward rate) whose bouts are forward
-    swims with log odds that change after onset and last (onset_step); without a fish effect, with a fish
-    gain, a trial gain as well, fish that differ in how often they swim forward, and the time of day.
+    Every bout during forward gratings as one renewal process with a brief dip at onset (onset_dip: the bouts
+    stall ~0.1 s, then catch up) whose bouts are forward swims with log odds that change after onset and last
+    (onset_step: the share of forward swims jumps from that of the bouts started before the grating);
+    without a fish effect, with a fish gain, a trial gain as well, fish that differ in how often they swim
+    forward, and the time of day.
     """
-    def rate() -> RateKernel:  # every bout's: B of the bouts' rate with recovery, above the forward swims'
-        kernel = RateKernelFactory.omr_forward()
-        return replace(kernel, initial_guesses=[2.0, *kernel.initial_guesses[1:]], bounds=[(0.01, 50.0), *kernel.bounds[1:]])
-
-    bouts = lambda kernel=rate, kind=LogOdds.onset_step: TypedRenewalProcess(kernel(), kind(), RenewalKernelFactory.weibull_recovery(), "forward")
+    bouts = lambda kernel=RateKernelFactory.onset_dip, kind=LogOdds.onset_step: TypedRenewalProcess(kernel(), kind(), RenewalKernelFactory.weibull_recovery(), "forward")
     return [
         bouts(flat, LogOdds.constant),
         bouts(),

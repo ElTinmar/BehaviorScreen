@@ -111,9 +111,9 @@
   "initial": 8871.84162027348,
   "moved": 9461.848612584547
  },
- "GammaMixedEffects+Trial[TypedRenewal[OMR forward \u03bb(t), history: WeibullRecovery, forward: OnsetStep]]": {
-  "initial": 11411.112792709875,
-  "moved": 10900.857470018804
+ "GammaMixedEffects+Trial[TypedRenewal[OnsetDip, history: WeibullRecovery, forward: OnsetStep]]": {
+  "initial": 11467.551522786025,
+  "moved": 11015.636692426757
  },
  "GammaMixedEffects[Poisson Exponential decay \u03bb(t)]": {
   "initial": 8683.074149714274,
@@ -227,9 +227,9 @@
   "initial": 1349.9988189628061,
   "moved": 1056.2832432876835
  },
- "GammaMixedEffects[TypedRenewal[OMR forward \u03bb(t), history: WeibullRecovery, forward: OnsetStep]]": {
-  "initial": 11964.161137979174,
-  "moved": 11500.356108856351
+ "GammaMixedEffects[TypedRenewal[OnsetDip, history: WeibullRecovery, forward: OnsetStep]]": {
+  "initial": 12024.486317860334,
+  "moved": 11655.950944231663
  },
  "GammaSideMixedEffects+Active+Hour[SidedRenewal[Saturating PhototaxisDipExGaussianPeak | Saturating Phototaxis Contra \u03bb(t, m), history: WeibullRecovery, events: StimulusBurst(k=1)]]": {
   "initial": 12940.829076214499,
@@ -383,13 +383,13 @@
   "initial": 13535.413413792321,
   "moved": 13764.10311304118
  },
- "GammaTypeMixedEffects+Trial+Hour[TypedRenewal[OMR forward \u03bb(t), history: WeibullRecovery, forward: OnsetStep]]": {
-  "initial": 9500.355586898728,
-  "moved": 9612.595103559204
+ "GammaTypeMixedEffects+Trial+Hour[TypedRenewal[OnsetDip, history: WeibullRecovery, forward: OnsetStep]]": {
+  "initial": 9556.794316974878,
+  "moved": 9727.769962825969
  },
- "GammaTypeMixedEffects+Trial[TypedRenewal[OMR forward \u03bb(t), history: WeibullRecovery, forward: OnsetStep]]": {
-  "initial": 9500.355586898728,
-  "moved": 9610.84483703803
+ "GammaTypeMixedEffects+Trial[TypedRenewal[OnsetDip, history: WeibullRecovery, forward: OnsetStep]]": {
+  "initial": 9556.794316974878,
+  "moved": 9725.624059445983
  },
  "LognormalSideMixedEffects+Trial+Hour[SidedRenewal[Saturating PhototaxisDipExGaussianPeak | Saturating Phototaxis Contra \u03bb(t, m), history: WeibullRecovery, events: StimulusBurst(k=1)]]": {
   "initial": 12811.10795028229,
@@ -527,9 +527,9 @@
   "initial": 13537.552993867714,
   "moved": 13662.652566858978
  },
- "TypedRenewal[OMR forward \u03bb(t), history: WeibullRecovery, forward: OnsetStep]": {
-  "initial": 15880.271585252656,
-  "moved": 15516.26250011142
+ "TypedRenewal[OnsetDip, history: WeibullRecovery, forward: OnsetStep]": {
+  "initial": 21197.03890263166,
+  "moved": 25663.330129374113
  },
  "ZeroInflatedGammaMixedEffects[Poisson Homogeneous \u03bb]": {
   "initial": 8589.076068522641,
