@@ -284,10 +284,12 @@ class MarkedRenewalProcess(_Typed, SidedRenewalProcess):
 
     def __init__(
         self, kernel: RateKernel, turn: RateKernel, side: RateKernel, renewal_kernel: RenewalKernel, integration_dt: float = 0.02, gain_on_drive: bool = False,
+        type_name: str = "turn",
     ) -> None:
-        self._build(kernel, BoutTypes(turn, side, len(kernel.param_names)), renewal_kernel, integration_dt, gain_on_drive)
+        """type_name: what the sided bouts are, e.g. turn, or swim when every swim has a side (OKR)."""
+        self._build(kernel, BoutTypes(turn, side, len(kernel.param_names), type_name), renewal_kernel, integration_dt, gain_on_drive)
         self.sides, self._n_sides = self.types, self._n_types
-        self.name = f"MarkedRenewal[{kernel.name}, history: {renewal_kernel.name}, turns: {turn.name}, sides: {side.name}]"
+        self.name = f"MarkedRenewal[{kernel.name}, history: {renewal_kernel.name}, {type_name}s: {turn.name}, sides: {side.name}]"
         self.latex_formula = self.latex_with_gain("")
 
 
@@ -363,10 +365,10 @@ class TypedPoissonProcess(PoissonProcess):
 class MarkedPoissonProcess(TypedPoissonProcess):
     """lambda(t, m) = kernel(t, m) for every bout, independent of the others; the bout types as in MarkedRenewalProcess."""
 
-    def __init__(self, kernel: RateKernel, turn: RateKernel, side: RateKernel, integration_dt: float = 0.02) -> None:
-        super().__init__(kernel, turn, "turn", integration_dt, side)
+    def __init__(self, kernel: RateKernel, turn: RateKernel, side: RateKernel, integration_dt: float = 0.02, type_name: str = "turn") -> None:
+        super().__init__(kernel, turn, type_name, integration_dt, side)
         self.sides = self.types
-        self.name = f"MarkedPoisson[{kernel.name}, turns: {turn.name}, sides: {side.name}]"
+        self.name = f"MarkedPoisson[{kernel.name}, {type_name}s: {turn.name}, sides: {side.name}]"
 
     def side_terms(self, dataset: PointProcessDataset, params: List[float]) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
         return self.types.side_terms(dataset, params)

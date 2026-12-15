@@ -142,9 +142,9 @@ def sided_renewal(ipsi: RateKernel, contra: RateKernel, shape_k: float = 1.0) ->
     return SidedRenewalProcess(ipsi, contra, RenewalKernelFactory.weibull_recovery(), stimulus_burst(shape_k))
 
 
-def marked_renewal(kernel: RateKernel, turn: RateKernel, side: RateKernel, gain_on_drive: bool = False) -> MarkedRenewalProcess:
-    """Every bout (kernel, recovery from the last bout), a turn with log odds turn, ipsi among turns with log odds side."""
-    return MarkedRenewalProcess(kernel, turn, side, RenewalKernelFactory.weibull_recovery(), gain_on_drive=gain_on_drive)
+def marked_renewal(kernel: RateKernel, turn: RateKernel, side: RateKernel, gain_on_drive: bool = False, type_name: str = "turn") -> MarkedRenewalProcess:
+    """Every bout (kernel, recovery from the last bout), a turn (type_name) with log odds turn, ipsi among turns with log odds side."""
+    return MarkedRenewalProcess(kernel, turn, side, RenewalKernelFactory.weibull_recovery(), gain_on_drive=gain_on_drive, type_name=type_name)
 
 
 def marked_models() -> List[PointProcess]:
@@ -173,19 +173,21 @@ def marked_models() -> List[PointProcess]:
     ]
 
 
-def omr_lateral_models() -> List[PointProcess]:
+def lateral_motion_models(type_name: str = "turn", type_A_init: float = -0.3, side_A_init: float = 0.4) -> List[PointProcess]:
     """
-    Every bout during lateral gratings as one renewal process with a brief dip at onset, whose bouts are
-    turns (RT, HAT) with log odds that dip after onset (onset_pulse, A < 0) and, if turns, ipsi with log odds
-    z0 (the lasting bias toward the motion) plus a transient after onset (onset_pulse); without a fish effect,
-    with a fish gain and side preference, a trial gain as well, fish that differ in how often they turn, and
-    the time of day. Last, rungs 1 and 3 without the recovery (bouts independent of each other).
+    Every bout during lateral motion (gratings: OMR, pinwheel: OKR) as one renewal process with a brief dip at
+    onset, whose bouts are of the sided type (type_name: turns, RT and HAT, for OMR; swims for OKR) with log odds
+    z0 plus a transient after onset (onset_pulse, its expected sign type_A_init: the OMR turns dip) and, if of
+    it, ipsi with log odds z0 (the lasting bias toward the motion) plus a transient after onset (onset_pulse);
+    without a fish effect, with a fish gain and side preference, a trial gain as well, fish that differ in how
+    often their bouts are of the type, and the time of day. Last, rungs 1 and 3 without the recovery (bouts
+    independent of each other).
     """
-    marks = lambda: (LogOdds.onset_pulse(A_init=-0.3), LogOdds.onset_pulse(A_init=0.4))
-    bouts = lambda: marked_renewal(RateKernelFactory.onset_dip(), *marks())
-    independent = lambda: MarkedPoissonProcess(RateKernelFactory.onset_dip(), *marks())
+    marks = lambda: (LogOdds.onset_pulse(A_init=type_A_init), LogOdds.onset_pulse(A_init=side_A_init))
+    bouts = lambda: marked_renewal(RateKernelFactory.onset_dip(), *marks(), type_name=type_name)
+    independent = lambda: MarkedPoissonProcess(RateKernelFactory.onset_dip(), *marks(), type_name=type_name)
     return [
-        marked_renewal(flat(), LogOdds.constant(), LogOdds.constant()),
+        marked_renewal(flat(), LogOdds.constant(), LogOdds.constant(), type_name=type_name),
         bouts(),
         side_gamma(bouts()),
         side_gamma(bouts(), trial_gain=True),
@@ -367,7 +369,8 @@ def get_model_config() -> Dict[str, dict]:
     gratings = ["grating right", "grating left"]
     marked = marked_models()
     forward = omr_forward_models()
-    lateral = omr_lateral_models()
+    lateral = lateral_motion_models()
+    rotation = lateral_motion_models("swim", type_A_init=0.3)
 
     return {
         "prey_capture_ipsi": experiment(
@@ -569,6 +572,8 @@ def get_model_config() -> Dict[str, dict]:
         "okr": experiment(
             dataset(OKR_SWIMS, [IPSI, CONTRA], 9.0, stim=Stim.OKR), sided_models(flat, flat, renewal=True) + sided_hour_rungs(flat, flat),
         ),
+        # every bout during the pinwheel, whether it is a swim of OKR_SWIMS and to which side
+        "okr_bouts": experiment(dataset(OKR_SWIMS, [IPSI, CONTRA], 9.0, stim=Stim.OKR, all_bouts=True), rotation, null=rotation[0]),
         "okr_conjugate_saccades": experiment(
             dataset("Conjugate", [IPSI, CONTRA], 9.0, stim=Stim.OKR), sided_models(flat, flat) + [side_gamma(sided(flat(), flat()), time_of_day=True)],
             events="saccades",

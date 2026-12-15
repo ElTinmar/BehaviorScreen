@@ -291,6 +291,10 @@
   "initial": 12791.399741368794,
   "moved": 13389.669485257831
  },
+ "GammaSideMixedEffects+Trial[MarkedPoisson[OnsetDip, swims: OnsetPulse, sides: OnsetPulse]]": {
+  "initial": 16080.471943024819,
+  "moved": 15482.442403604153
+ },
  "GammaSideMixedEffects+Trial[MarkedPoisson[OnsetDip, turns: OnsetPulse, sides: OnsetPulse]]": {
   "initial": 16106.550440037696,
   "moved": 15517.542578618011
@@ -298,6 +302,10 @@
  "GammaSideMixedEffects+Trial[MarkedPoisson[OnsetDip, turns: Trend, sides: OnsetPulse]]": {
   "initial": 16116.770659325284,
   "moved": 15548.722883834524
+ },
+ "GammaSideMixedEffects+Trial[MarkedRenewal[OnsetDip, history: WeibullRecovery, swims: OnsetPulse, sides: OnsetPulse]]": {
+  "initial": 16407.7143810013,
+  "moved": 16101.558382436642
  },
  "GammaSideMixedEffects+Trial[MarkedRenewal[OnsetDip, history: WeibullRecovery, turns: OnsetPulse, sides: OnsetPulse]]": {
   "initial": 16433.792878014177,
@@ -338,6 +346,10 @@
  "GammaSideMixedEffects+Trial[Sided[PreyCapture(Peak_Baseline_Ripple) | Homogeneous \u03bb]]": {
   "initial": 12231.602177577675,
   "moved": 12254.579102353371
+ },
+ "GammaSideMixedEffects[MarkedRenewal[OnsetDip, history: WeibullRecovery, swims: OnsetPulse, sides: OnsetPulse]]": {
+  "initial": 16964.64917607561,
+  "moved": 16741.87263424155
  },
  "GammaSideMixedEffects[MarkedRenewal[OnsetDip, history: WeibullRecovery, turns: OnsetPulse, sides: OnsetPulse]]": {
   "initial": 16990.727673088484,
@@ -395,6 +407,10 @@
   "initial": 13511.80867525496,
   "moved": 13719.475051893456
  },
+ "GammaTurnSideMixedEffects+Trial+Hour[MarkedRenewal[OnsetDip, history: WeibullRecovery, swims: OnsetPulse, sides: OnsetPulse]]": {
+  "initial": 13509.720436044263,
+  "moved": 13730.026636127066
+ },
  "GammaTurnSideMixedEffects+Trial+Hour[MarkedRenewal[OnsetDip, history: WeibullRecovery, turns: OnsetPulse, sides: OnsetPulse]]": {
   "initial": 13513.595412848777,
   "moved": 13734.851289390193
@@ -402,6 +418,10 @@
  "GammaTurnSideMixedEffects+Trial+Hour[MarkedRenewal[Saturating OnsetDip, history: WeibullRecovery, turns: Trend, sides: OnsetPulse]]": {
   "initial": 13535.413413792321,
   "moved": 13764.10311304118
+ },
+ "GammaTurnSideMixedEffects+Trial[MarkedRenewal[OnsetDip, history: WeibullRecovery, swims: OnsetPulse, sides: OnsetPulse]]": {
+  "initial": 13509.720436044263,
+  "moved": 13727.880732747079
  },
  "GammaTurnSideMixedEffects+Trial[MarkedRenewal[OnsetDip, history: WeibullRecovery, turns: OnsetPulse, sides: OnsetPulse]]": {
   "initial": 13513.595412848777,
@@ -423,6 +443,10 @@
   "initial": 12811.10795028229,
   "moved": 13400.465226239432
  },
+ "MarkedPoisson[OnsetDip, swims: OnsetPulse, sides: OnsetPulse]": {
+  "initial": 30258.136017417994,
+  "moved": 37590.562834839155
+ },
  "MarkedPoisson[OnsetDip, turns: OnsetPulse, sides: OnsetPulse]": {
   "initial": 30284.21451443087,
   "moved": 37625.663009853015
@@ -431,9 +455,17 @@
   "initial": 30303.96887381985,
   "moved": 37679.0112121485
  },
+ "MarkedRenewal[Homogeneous \u03bb, history: WeibullRecovery, swims: Constant, sides: Constant]": {
+  "initial": 17403.92796703109,
+  "moved": 17562.770483477092
+ },
  "MarkedRenewal[Homogeneous \u03bb, history: WeibullRecovery, turns: Constant, sides: Constant]": {
   "initial": 17403.92796703109,
   "moved": 17562.770483477092
+ },
+ "MarkedRenewal[OnsetDip, history: WeibullRecovery, swims: OnsetPulse, sides: OnsetPulse]": {
+  "initial": 26240.06544083404,
+  "moved": 31069.088084852287
  },
  "MarkedRenewal[OnsetDip, history: WeibullRecovery, turns: OnsetPulse, sides: OnsetPulse]": {
   "initial": 26266.143937846915,
