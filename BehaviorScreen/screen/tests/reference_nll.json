@@ -291,9 +291,9 @@
   "initial": 12791.399741368794,
   "moved": 13389.669485257831
  },
- "GammaSideMixedEffects+Trial[MarkedPoisson[OnsetDip, swims: OnsetPulse, sides: OnsetPulse]]": {
-  "initial": 16080.471943024819,
-  "moved": 15482.442403604153
+ "GammaSideMixedEffects+Trial[MarkedPoisson[OnsetDip, swims: OnsetPulse, sides: SettlingStep]]": {
+  "initial": 16075.033844459404,
+  "moved": 15472.025824225051
  },
  "GammaSideMixedEffects+Trial[MarkedPoisson[OnsetDip, turns: OnsetPulse, sides: OnsetPulse]]": {
   "initial": 16106.550440037696,
@@ -303,9 +303,9 @@
   "initial": 16116.770659325284,
   "moved": 15548.722883834524
  },
- "GammaSideMixedEffects+Trial[MarkedRenewal[OnsetDip, history: WeibullRecovery, swims: OnsetPulse, sides: OnsetPulse]]": {
-  "initial": 16407.7143810013,
-  "moved": 16101.558382436642
+ "GammaSideMixedEffects+Trial[MarkedRenewal[OnsetDip, history: WeibullRecovery, swims: OnsetPulse, sides: SettlingStep]]": {
+  "initial": 16402.276282435887,
+  "moved": 16091.141803057542
  },
  "GammaSideMixedEffects+Trial[MarkedRenewal[OnsetDip, history: WeibullRecovery, turns: OnsetPulse, sides: OnsetPulse]]": {
   "initial": 16433.792878014177,
@@ -347,9 +347,9 @@
   "initial": 12231.602177577675,
   "moved": 12254.579102353371
  },
- "GammaSideMixedEffects[MarkedRenewal[OnsetDip, history: WeibullRecovery, swims: OnsetPulse, sides: OnsetPulse]]": {
-  "initial": 16964.64917607561,
-  "moved": 16741.87263424155
+ "GammaSideMixedEffects[MarkedRenewal[OnsetDip, history: WeibullRecovery, swims: OnsetPulse, sides: SettlingStep]]": {
+  "initial": 16959.211077510197,
+  "moved": 16731.456054862447
  },
  "GammaSideMixedEffects[MarkedRenewal[OnsetDip, history: WeibullRecovery, turns: OnsetPulse, sides: OnsetPulse]]": {
   "initial": 16990.727673088484,
@@ -407,9 +407,9 @@
   "initial": 13511.80867525496,
   "moved": 13719.475051893456
  },
- "GammaTurnSideMixedEffects+Trial+Hour[MarkedRenewal[OnsetDip, history: WeibullRecovery, swims: OnsetPulse, sides: OnsetPulse]]": {
-  "initial": 13509.720436044263,
-  "moved": 13730.026636127066
+ "GammaTurnSideMixedEffects+Trial+Hour[MarkedRenewal[OnsetDip, history: WeibullRecovery, swims: OnsetPulse, sides: SettlingStep]]": {
+  "initial": 13504.28233747885,
+  "moved": 13719.610056747963
  },
  "GammaTurnSideMixedEffects+Trial+Hour[MarkedRenewal[OnsetDip, history: WeibullRecovery, turns: OnsetPulse, sides: OnsetPulse]]": {
   "initial": 13513.595412848777,
@@ -419,9 +419,9 @@
   "initial": 13535.413413792321,
   "moved": 13764.10311304118
  },
- "GammaTurnSideMixedEffects+Trial[MarkedRenewal[OnsetDip, history: WeibullRecovery, swims: OnsetPulse, sides: OnsetPulse]]": {
-  "initial": 13509.720436044263,
-  "moved": 13727.880732747079
+ "GammaTurnSideMixedEffects+Trial[MarkedRenewal[OnsetDip, history: WeibullRecovery, swims: OnsetPulse, sides: SettlingStep]]": {
+  "initial": 13504.28233747885,
+  "moved": 13717.464153367979
  },
  "GammaTurnSideMixedEffects+Trial[MarkedRenewal[OnsetDip, history: WeibullRecovery, turns: OnsetPulse, sides: OnsetPulse]]": {
   "initial": 13513.595412848777,
@@ -443,9 +443,9 @@
   "initial": 12811.10795028229,
   "moved": 13400.465226239432
  },
- "MarkedPoisson[OnsetDip, swims: OnsetPulse, sides: OnsetPulse]": {
-  "initial": 30258.136017417994,
-  "moved": 37590.562834839155
+ "MarkedPoisson[OnsetDip, swims: OnsetPulse, sides: SettlingStep]": {
+  "initial": 30248.34876272941,
+  "moved": 37565.94271776515
  },
  "MarkedPoisson[OnsetDip, turns: OnsetPulse, sides: OnsetPulse]": {
   "initial": 30284.21451443087,
@@ -463,9 +463,9 @@
   "initial": 17403.92796703109,
   "moved": 17562.770483477092
  },
- "MarkedRenewal[OnsetDip, history: WeibullRecovery, swims: OnsetPulse, sides: OnsetPulse]": {
-  "initial": 26240.06544083404,
-  "moved": 31069.088084852287
+ "MarkedRenewal[OnsetDip, history: WeibullRecovery, swims: OnsetPulse, sides: SettlingStep]": {
+  "initial": 26230.27818614545,
+  "moved": 31044.46796777828
  },
  "MarkedRenewal[OnsetDip, history: WeibullRecovery, turns: OnsetPulse, sides: OnsetPulse]": {
   "initial": 26266.143937846915,
