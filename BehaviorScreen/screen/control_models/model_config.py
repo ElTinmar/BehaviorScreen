@@ -172,20 +172,15 @@ def marked_models() -> List[PointProcess]:
     ]
 
 
-def lateral_motion_models(
-    type_name: str = "turn", type_A_init: float = -0.3, side: Callable[[], RateKernel] = lambda: LogOdds.onset_pulse(A_init=0.4),
-) -> List[PointProcess]:
+def lateral_motion_models(type_name: str, kind: Callable[[], RateKernel], side: Callable[[], RateKernel]) -> List[PointProcess]:
     """
     Every bout during lateral motion (gratings: OMR, pinwheel: OKR) as one renewal process with a brief dip at
     onset, whose bouts are of the sided type (type_name: turns, RT and HAT, for OMR; swims for OKR) with log odds
-    z0 plus a transient after onset (onset_pulse, its expected sign type_A_init: the OMR turns dip) and, if of
-    it, ipsi with log odds side: for OMR the lasting bias toward the motion z0 plus a transient after onset
-    (onset_pulse), for OKR the lasting bias reached within ~0.1 s (settling_step);
-    without a fish effect, with a fish gain and side preference, a trial gain as well, fish that differ in how
-    often their bouts are of the type, and the time of day. Last, rungs 1 and 3 without the recovery (bouts
-    independent of each other).
+    kind and, if of it, ipsi with log odds side; without a fish effect, with a fish gain and side preference, a
+    trial gain as well, and fish that differ in how often their bouts are of the type. Last, rungs 1 and 3
+    without the recovery (bouts independent of each other).
     """
-    marks = lambda: (LogOdds.onset_pulse(A_init=type_A_init), side())
+    marks = lambda: (kind(), side())
     bouts = lambda: marked_renewal(RateKernelFactory.onset_dip(), *marks(), type_name=type_name)
     independent = lambda: MarkedPoissonProcess(RateKernelFactory.onset_dip(), *marks(), type_name=type_name)
     return [
@@ -194,7 +189,6 @@ def lateral_motion_models(
         side_gamma(bouts()),
         side_gamma(bouts(), trial_gain=True),
         TurnSideFrailty(bouts(), trial_gain=True),
-        TurnSideFrailty(bouts(), trial_gain=True, time_of_day=True),
         independent(),
         side_gamma(independent(), trial_gain=True),
     ]
@@ -371,8 +365,11 @@ def get_model_config() -> Dict[str, dict]:
     gratings = ["grating right", "grating left"]
     marked = marked_models()
     forward = omr_forward_models()
-    lateral = lateral_motion_models()
-    rotation = lateral_motion_models("swim", type_A_init=0.3, side=LogOdds.settling_step)
+    # OMR: the turns' share starts low and settles; the bias toward the motion switches on from none at onset, peaks
+    # ~0.5 s after onset, settles, and grows over trials until it levels off
+    lateral = lateral_motion_models("turn", lambda: LogOdds.settling_step(tau_init=1.0), lambda: saturating_trials(LogOdds.gated_pulse(A_init=0.4)))
+    # OKR: a brief rise of the swims' share after onset; a bias toward the rotation without time course within the trial
+    rotation = lateral_motion_models("swim", lambda: LogOdds.onset_pulse(A_init=0.3, k=1.0), LogOdds.trend)
 
     return {
         "prey_capture_ipsi": experiment(

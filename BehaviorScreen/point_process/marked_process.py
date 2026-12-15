@@ -51,18 +51,39 @@ class LogOdds:
                           initial_guesses=[0.0, 0.0], bounds=[(-10.0, 10.0), (-1.0, 1.0)], latex_formula=r"$z = z_0 + \alpha m$")
 
     @staticmethod
-    def onset_pulse(A_init: float = 1.5) -> RateKernel:
-        """z0 + alpha m + A e^(alpha_A m) pulse(t; t_peak, k): a transient after onset (peak_normalized_pulse), A of either sign (A_init: its expected sign)."""
+    def onset_pulse(A_init: float = 1.5, k: Optional[float] = None) -> RateKernel:
+        """
+        z0 + alpha m + A e^(alpha_A m) pulse(t; t_peak, k): a transient after onset (peak_normalized_pulse), A of either
+        sign (A_init: its expected sign); k fitted, or fixed at k (1: t e^(-t / t_peak)).
+        """
+        names = ["z0", "alpha", "A", "alpha_A", "t_peak"] + (["k"] if k is None else [])
 
         def _func(t: np.ndarray, trial: np.ndarray, p: List[float]) -> np.ndarray:
-            z0, alpha, A, alpha_A, t_peak, k = p
-            return z0 + alpha * trial + A * xp.exp(alpha_A * trial) * peak_normalized_pulse(t, t_peak, k)
+            z0, alpha, A, alpha_A, t_peak = p[:5]
+            return z0 + alpha * trial + A * xp.exp(alpha_A * trial) * peak_normalized_pulse(t, t_peak, p[5] if k is None else k)
 
         return RateKernel(
-            name="OnsetPulse", func=_func, param_names=["z0", "alpha", "A", "alpha_A", "t_peak", "k"],
-            initial_guesses=[0.0, 0.0, A_init, 0.0, 0.2, 1.5],
-            bounds=[(-10.0, 10.0), (-1.0, 1.0), (-10.0, 10.0), (-1.0, 1.0), (0.02, 3.0), (0.3, 20.0)],
+            name="OnsetPulse" if k is None else f"OnsetPulse(k={k:g})", func=_func, param_names=names,
+            initial_guesses=[0.0, 0.0, A_init, 0.0, 0.2, 1.5][: len(names)],
+            bounds=[(-10.0, 10.0), (-1.0, 1.0), (-10.0, 10.0), (-1.0, 1.0), (0.02, 3.0), (0.3, 20.0)][: len(names)],
             latex_formula=r"$z = z_0 + \alpha m + A e^{\alpha_A m} p(t; t_{peak}, k)$",
+        )
+
+    @staticmethod
+    def gated_pulse(A_init: float = 1.5) -> RateKernel:
+        """
+        onset_pulse switched on from no bias at onset with time constant tau_s: the bouts started before the
+        stimulus acted are not biased by it ((1 - e^(-t / tau_s)) (z0 + alpha m + A e^(alpha_A m) pulse)).
+        """
+        pulse = LogOdds.onset_pulse(A_init)
+
+        def _func(t: np.ndarray, trial: np.ndarray, p: List[float]) -> np.ndarray:
+            return (1.0 - xp.exp(-t / p[-1])) * pulse.func(t, trial, p[:-1])
+
+        return RateKernel(
+            name="GatedPulse", func=_func, param_names=[*pulse.param_names, "tau_s"],
+            initial_guesses=[*pulse.initial_guesses, 0.1], bounds=[*pulse.bounds, (0.01, 2.0)],
+            latex_formula=r"$z = (1 - e^{-t/\tau_s}) (z_0 + \alpha m + A e^{\alpha_A m} p(t; t_{peak}, k))$",
         )
 
     @staticmethod
