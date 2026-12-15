@@ -399,6 +399,10 @@
   "initial": 12519.625881622753,
   "moved": 12522.697978788927
  },
+ "GammaSubtypeMixedEffects+Trial[TypedRenewal[OnsetDip, history: WeibullRecovery, forward: SettlingStep, BS: SettlingStep]]": {
+  "initial": 13387.897948249542,
+  "moved": 13604.056985172923
+ },
  "GammaTurnSideMixedEffects+Trial+Engagement+Hour[MarkedRenewal[Saturating OnsetDip, history: WeibullRecovery, turns: Trend, sides: OnsetPulse]]": {
   "initial": 13511.80867525496,
   "moved": 13719.475051893456
@@ -415,9 +419,9 @@
   "initial": 13529.300065029202,
   "moved": 13738.088351835155
  },
- "GammaTypeMixedEffects+Trial+Hour[TypedRenewal[OnsetDip, history: WeibullRecovery, forward: SettlingStep]]": {
-  "initial": 9740.646703168622,
-  "moved": 9925.968950605376
+ "GammaTypeMixedEffects+Trial[TypedRenewal[OnsetDip, history: WeibullRecovery, forward: SettlingStep, BS: Constant]]": {
+  "initial": 13607.021676331999,
+  "moved": 13838.390963843502
  },
  "GammaTypeMixedEffects+Trial[TypedRenewal[OnsetDip, history: WeibullRecovery, forward: SettlingStep, BS: SettlingStep]]": {
   "initial": 13563.651053641202,

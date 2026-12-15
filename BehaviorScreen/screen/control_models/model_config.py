@@ -15,7 +15,7 @@ from BehaviorScreen.point_process.frailty import (
 )
 from BehaviorScreen.screen.loader import BehavioralDataLoader
 from BehaviorScreen.point_process.marked_process import (
-    LogOdds, MarkedPoissonProcess, MarkedRenewalProcess, TurnSideFrailty, TypedPoissonProcess, TypedRenewalProcess, TypeFrailty,
+    LogOdds, MarkedPoissonProcess, MarkedRenewalProcess, SubtypeFrailty, TurnSideFrailty, TypedPoissonProcess, TypedRenewalProcess, TypeFrailty,
 )
 from BehaviorScreen.point_process.point_process import PointProcess
 from BehaviorScreen.point_process.poisson_process import (
@@ -199,9 +199,8 @@ def omr_forward_models() -> List[PointProcess]:
     Every bout during forward gratings as one renewal process with a brief dip at onset (onset_dip: the bouts
     stall ~0.1 s, then catch up) whose bouts are forward swims with lasting log odds z_inf, reached quickly from
     those of the bouts started before the grating (settling_step);
-    without a fish effect, with a fish gain, a trial gain as well, fish that differ in how often they swim
-    forward, and the time of day. Then rungs 1 and 3 without the recovery (bouts independent of each other).
-    Last, rung 4 with the burst swims among the forward swims as a subtype: absent at onset, they build up over seconds.
+    without a fish effect, with a fish gain, a trial gain as well, and fish that differ in how often they swim
+    forward. Then rungs 1 and 3 without the recovery (bouts independent of each other).
     """
     bouts = lambda kernel=RateKernelFactory.onset_dip, kind=LogOdds.settling_step: TypedRenewalProcess(kernel(), kind(), RenewalKernelFactory.weibull_recovery(), "forward")
     independent = lambda: TypedPoissonProcess(RateKernelFactory.onset_dip(), LogOdds.settling_step(), "forward")
@@ -211,11 +210,23 @@ def omr_forward_models() -> List[PointProcess]:
         gamma(bouts()),
         gamma(bouts(), trial_gain=True),
         TypeFrailty(bouts(), trial_gain=True),
-        TypeFrailty(bouts(), trial_gain=True, time_of_day=True),
         independent(),
         gamma(independent(), trial_gain=True),
-        TypeFrailty(TypedRenewalProcess(RateKernelFactory.onset_dip(), LogOdds.settling_step(), RenewalKernelFactory.weibull_recovery(), "forward",
-                                        subtype=("BS", LogOdds.settling_step(tau_init=2.0))), trial_gain=True),
+    ]
+
+
+def omr_forward_burst_models() -> List[PointProcess]:
+    """
+    The best model of omr_forward_models (rung 4) with the burst swims (BS) among the forward swims as a subtype:
+    a constant share of them, then one absent at onset that builds up over seconds (settling_step), then fish that
+    differ in how often their forward swims are bursts.
+    """
+    bouts = lambda bursts: TypedRenewalProcess(RateKernelFactory.onset_dip(), LogOdds.settling_step(), RenewalKernelFactory.weibull_recovery(), "forward",
+                                               subtype=("BS", bursts))
+    return [
+        TypeFrailty(bouts(LogOdds.constant()), trial_gain=True),
+        TypeFrailty(bouts(LogOdds.settling_step(tau_init=2.0)), trial_gain=True),
+        SubtypeFrailty(bouts(LogOdds.settling_step(tau_init=2.0)), trial_gain=True),
     ]
 
 
@@ -371,7 +382,7 @@ def get_model_config() -> Dict[str, dict]:
     )
     gratings = ["grating right", "grating left"]
     marked = marked_models()
-    forward = omr_forward_models()
+    forward, bursts = omr_forward_models(), omr_forward_burst_models()
     # OMR: the turns' share starts low and settles; the bias toward the motion switches on from none at onset, peaks
     # ~0.5 s after onset, settles, and grows over trials until it levels off
     lateral = lateral_motion_models("turn", lambda: LogOdds.settling_step(tau_init=1.0), lambda: saturating_trials(LogOdds.gated_pulse(A_init=0.4)))
@@ -580,8 +591,12 @@ def get_model_config() -> Dict[str, dict]:
         ),
         # every bout during forward gratings, and whether it is a forward swim
         "omr_forward_bouts": experiment(
-            dataset(FORWARD_SWIMS, NONDIRECTIONAL, 9.0, epoch_name="grating forward", all_bouts=True, subtype="BS"), forward, null=forward[0],
+            dataset(FORWARD_SWIMS, NONDIRECTIONAL, 9.0, epoch_name="grating forward", all_bouts=True), forward, null=forward[0],
             prune={"dip k = 1": {"k_dip": 1.0}},
+        ),
+        # the same with the burst swims among the forward swims: a model of one more mark, so a ladder of its own
+        "omr_forward_bursts": experiment(
+            dataset(FORWARD_SWIMS, NONDIRECTIONAL, 9.0, epoch_name="grating forward", all_bouts=True, subtype="BS"), bursts, null=bursts[0],
         ),
         "okr": experiment(
             dataset(OKR_SWIMS, [IPSI, CONTRA], 9.0, stim=Stim.OKR), sided_models(flat, flat, renewal=True) + sided_hour_rungs(flat, flat),

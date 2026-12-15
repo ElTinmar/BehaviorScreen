@@ -191,3 +191,23 @@ def test_per_fish_fractions_are_summarized_only_for_the_marks_a_dataset_has() ->
     assert 0 < summary["fish_type_q10"] < 1 and 0 < summary["fish_ipsi_sd"] < 0.5
     turns_only = dataset.select(laterality=[IPSI, CONTRA])
     assert np.isnan(fish_fraction_summary(turns_only)["fish_type_sd"]) and np.isfinite(fish_fraction_summary(turns_only)["fish_ipsi_sd"])
+
+
+def test_fish_that_differ_in_how_often_their_forward_swims_are_bursts_are_recovered() -> None:
+    """SubtypeFrailty: a fish effect on the subtype's log odds, recovered with the rest; its draws in the simulation."""
+    from BehaviorScreen.point_process.marked_process import SubtypeFrailty
+    rng = np.random.default_rng(11)
+    truth = SubtypeFrailty(forward(subtype=("BS", LogOdds.settling_step(tau_init=2.0))))
+    values = {**BURSTS, "s_BS": 1.2}
+    truth.set_params(np.array([values[n] for n in truth.param_names]))
+    dataset = truth.simulate_dataset(design(rng, 60), rng)
+    bursts = np.bincount(dataset.event_fish_idx[dataset.marks["subtype"]], minlength=dataset.num_fish)
+    forward_swims = np.bincount(dataset.event_fish_idx[dataset.marks["selected"]], minlength=dataset.num_fish)
+    assert np.std(bursts / np.maximum(forward_swims, 1)) > 0.08  # the fish differ well beyond counting noise
+    fitted = SubtypeFrailty(forward(subtype=("BS", LogOdds.settling_step(tau_init=2.0))))
+    start = np.array(fitted.initial_guesses)
+    assert fitted.nll(start, dataset) == pytest.approx(fitted._nll(list(start), dataset), rel=1e-9)  # JAX = NumPy
+    fitted.fit(dataset)
+    got = dict(zip(fitted.param_names, fitted.params_))
+    for name, tolerance in {"s_BS": 0.3, "BS_z_inf": 0.35, "s_forward": 0.15, "forward_z_inf": 0.25}.items():
+        assert got[name] == pytest.approx(values[name], abs=tolerance), name

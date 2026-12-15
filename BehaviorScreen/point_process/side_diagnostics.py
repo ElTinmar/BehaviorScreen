@@ -114,7 +114,11 @@ def type_events(dataset: PointProcessDataset, model: PointProcess) -> Optional[D
 
 
 def subtype_events(dataset: PointProcessDataset, model: PointProcess) -> Optional[Dict[str, np.ndarray]]:
-    """type_events for every bout of the type being of its subtype (marked_process), and its name; None for a model without one."""
+    """
+    type_events for every bout of the type being of its subtype (marked_process), and its name; the probability
+    averaged over fish with a fish effect on it (SubtypeFrailty); None for a model without one.
+    """
+    outer = model
     while not hasattr(model, "types"):
         if not hasattr(model, "base_process"):
             return None
@@ -123,8 +127,9 @@ def subtype_events(dataset: PointProcessDataset, model: PointProcess) -> Optiona
         return None
     events = dataset.select(selected=1)
     t, m = events.event_times, events.event_trials_idx
+    p = outer.subtype_probability(t, m) if hasattr(outer, "subtype_probability") else model.types.ipsi_probability(t, m)
     return {"time": t, "trial": m, "fish": events.event_fish_idx, "name": model.types.subtype,
-            "is_ipsi": np.asarray(events.marks["subtype"], float), "p_ipsi": model.types.ipsi_probability(t, m)}
+            "is_ipsi": np.asarray(events.marks["subtype"], float), "p_ipsi": p}
 
 
 def _plot_calibration(ax: plt.Axes, x: np.ndarray, ev: Dict[str, np.ndarray], groups: np.ndarray, xlabel: str, what: str = "ipsi") -> None:
@@ -190,8 +195,10 @@ def plot_side_diagnostics(dataset: PointProcessDataset, model: PointProcess, n_t
         fish_panels(row, types, type_model(model), name, "type_at_nodes")
     if subtypes is not None:
         plot_time_and_trial_calibration(*axes[-1, :2], dataset, model, n_time_bins, subtypes, f"{subtypes['name']} (of {type_name(model)})")
-        fish_panels(axes[-1], subtypes, type_model(model), subtypes["name"])
-    question = (f"is each bout's type ({type_name(model)} or not)" + (", and each one's side," if sided else "")
-                + (f", and each one's {subtypes['name']} or not," if subtypes is not None else "")) if types is not None else "is each event's side"
+        fish_panels(axes[-1], subtypes, type_model(model), subtypes["name"], "subtype_at_nodes")
+    question = "is each event's side"
+    if types is not None:
+        marks = [f"each bout's type ({type_name(model)} or not)"] + ["each one's side"] * sided + [f"each one's {subtypes['name']} or not"] * (subtypes is not None)
+        question = f"is {', and '.join(marks)},"
     fig.suptitle(f"{model.name}: {question} as likely as the model says?", fontsize=11)
     return fig

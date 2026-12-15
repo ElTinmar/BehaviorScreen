@@ -283,6 +283,13 @@ class _Typed:
     def type_probability(self, t: np.ndarray, trial: np.ndarray) -> np.ndarray:
         return self.types.type_probability(t, trial)
 
+    def side_terms(self, dataset: PointProcessDataset, params: List[float]) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Every bout of the type: (fish, log odds of its side or subtype, is ipsi or of the subtype)."""
+        return self.types.side_terms(dataset, list(params[: self._n_types]))
+
+    def jax_side_terms(self, params: jnp.ndarray, a: Arrays) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+        return self.types.jax_side_terms(params[: self._n_types], a["marks"])
+
     def compute_expected_rate(self, dataset: PointProcessDataset, side: Optional[int] = None, mark: str = "laterality") -> np.ndarray:
         """Rate of all bouts (None) or of one kind (type_rate), given each stream's observed bouts."""
         return type_rate(self.types, self.ground.compute_expected_rate(dataset), dataset, side, mark)
@@ -499,6 +506,63 @@ class TypeFrailty(_TypeEffect, Frailty):
     def simulate_stream(self, dataset: PointProcessDataset, t_idx: int, draw: Tuple[float, float], rng: np.random.Generator, **history: np.ndarray) -> Tuple[np.ndarray, dict]:
         gain, v = draw
         return super().simulate_stream(dataset, t_idx, gain, rng, type_shift=v, **history)
+
+
+class SubtypeFrailty(TypeFrailty):
+    """
+    TypeFrailty of a TypedRenewalProcess with a subtype, with fish that also differ in how often their bouts of the
+    type are of the subtype: w_f ~ N(0, s^2) ('s_<subtype>') on its log odds, independent of the gains and of v_f
+    (log_binary_mixture, as SideFrailty's u_f on the log odds of ipsi).
+    """
+
+    def __init__(self, base_process: PointProcess, s_subtype_init: float = 1.0, **type_frailty: object) -> None:
+        super().__init__(base_process, **type_frailty)
+        self._subtype_idx, self._subtype_mode = len(self.param_names), np.zeros(0)
+        subtype = base_process.types.subtype
+        self.param_names = self.param_names + [f"s_{subtype}"]
+        self.initial_guesses = self.initial_guesses + [s_subtype_init]
+        self.bounds = self.bounds + [(1e-3, 5.0)]
+        self.name = self.name.replace("TypeMixedEffects", "SubtypeMixedEffects", 1)
+        self.latex_formula = self.latex_formula.removesuffix("$") + rf",\ P_{{{subtype}}} = \sigma(z_{{{subtype}}} + w_f),\ w_f\sim N(0,s_{{{subtype}}}^2)$"
+
+    @property
+    def starts_from(self) -> Optional[str]:
+        """As the same model without the effect on the subtype."""
+        return self.name.replace("SubtypeMixedEffects", "TypeMixedEffects", 1)
+
+    def _nll(self, params: List[float], dataset: PointProcessDataset) -> float:
+        fish, log_odds, is_subtype = self.base_process.side_terms(dataset, self._base_params(params))
+        subtypes, self._subtype_mode = log_binary_mixture(
+            dataset, fish, log_odds, is_subtype, params[self._subtype_idx], self._subtype_mode, self._type_nodes, self._type_log_weights)
+        return super()._nll(params, dataset) - float(np.sum(subtypes))
+
+    def jax_nll(self, params: jnp.ndarray, a: Arrays) -> jnp.ndarray:
+        fish, log_odds, is_subtype = self.base_process.jax_side_terms(params[: self._n_base], a["base"])
+        subtypes = gains_jax.side_mixture(fish, log_odds, is_subtype, params[self._subtype_idx], a["num_fish"],
+                                          jnp.asarray(self._type_nodes), jnp.asarray(self._type_log_weights))
+        return super().jax_nll(params, a) - jnp.sum(subtypes)
+
+    def subtype_at_nodes(self, t: np.ndarray, trial: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """Probability that a bout of the type is of the subtype at each quadrature node of w_f (last axis), and the nodes' weights."""
+        z = logit(self.base_process.types.ipsi_probability(t, trial))
+        return expit(z[..., None] + self.params_[self._subtype_idx] * self._type_nodes), np.exp(self._type_log_weights)
+
+    def subtype_probability(self, t: np.ndarray, trial: np.ndarray) -> np.ndarray:
+        """Probability that a bout of the type is of the subtype, averaged over fish."""
+        q, w = self.subtype_at_nodes(t, trial)
+        return q @ w
+
+    def _fish_draws(
+        self, num_fish: int, rng: np.random.Generator, dataset: Optional[PointProcessDataset] = None, latent: Optional[np.ndarray] = None,
+        gains: Optional[np.ndarray] = None,
+    ) -> list:
+        """TypeFrailty's draws per fish, each with its subtype shift w last."""
+        draws = super()._fish_draws(num_fish, rng, dataset, latent, gains)
+        return [(*draw, w) for draw, w in zip(draws, rng.normal(0.0, self.params_[self._subtype_idx], num_fish))]
+
+    def simulate_stream(self, dataset: PointProcessDataset, t_idx: int, draw: Tuple[float, float, float], rng: np.random.Generator, **history: np.ndarray) -> Tuple[np.ndarray, dict]:
+        gain, v, w = draw
+        return Frailty.simulate_stream(self, dataset, t_idx, gain, rng, type_shift=v, side_shift=w, **history)
 
 
 class TypeView(SideView):
