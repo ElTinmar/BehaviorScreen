@@ -154,7 +154,7 @@ def marked_models() -> List[PointProcess]:
     preference, with a trial gain as well, and with trends across trials that level off and the time of day.
     Then rungs 1 and 3 without the recovery (bouts independent of each other): what refractoriness adds.
     Then rung 4 with fish that differ in how often they turn; with that, trials in which a fish engages
-    or not, in runs (engagement); and a fish quiet or active within trials (an active state, without trial gain).
+    or not, in runs (engagement).
     """
     bouts = lambda kernel=RateKernelFactory.onset_dip, **kw: marked_renewal(kernel(), LogOdds.trend(), LogOdds.onset_pulse(), **kw)
     levelled = lambda: saturating_trials(RateKernelFactory.onset_dip())
@@ -169,7 +169,6 @@ def marked_models() -> List[PointProcess]:
         side_gamma(independent(), trial_gain=True),
         TurnSideFrailty(bouts(levelled), trial_gain=True, time_of_day=True),
         TurnSideFrailty(bouts(levelled, gain_on_drive=True), trial_gain=True, time_of_day=True, engagement=True),
-        TurnSideFrailty(bouts(levelled, gain_on_drive=True), time_of_day=True, active_state=True),
     ]
 
 

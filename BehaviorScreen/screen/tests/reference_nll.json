@@ -399,10 +399,6 @@
   "initial": 12519.625881622753,
   "moved": 12522.697978788927
  },
- "GammaTurnSideMixedEffects+Active+Hour[MarkedRenewal[Saturating OnsetDip, history: WeibullRecovery, turns: Trend, sides: OnsetPulse]]": {
-  "initial": 13730.086037926398,
-  "moved": 13954.82121056092
- },
  "GammaTurnSideMixedEffects+Trial+Engagement+Hour[MarkedRenewal[Saturating OnsetDip, history: WeibullRecovery, turns: Trend, sides: OnsetPulse]]": {
   "initial": 13511.80867525496,
   "moved": 13719.475051893456
