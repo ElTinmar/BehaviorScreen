@@ -1,8 +1,8 @@
-"""Every bout and a chain of sided types (chain_process.py): the marks follow the chain, the likelihood is the same in JAX, and a fit recovers the oscillation and the memory."""
+"""Every bout and sided types asked in order (typed_sides.py): each type is asked of the bouts of no earlier one, the likelihood is the same in JAX, and a fit recovers the oscillation and the memory."""
 import numpy as np
 import pytest
 
-from BehaviorScreen.point_process.chain_process import NO_CATEGORY, ChainFrailty, SidedType, TurnChainProcess
+from BehaviorScreen.point_process.typed_sides import NO_CATEGORY, TypedSidesFrailty, SidedType, TypedSidesProcess
 from BehaviorScreen.point_process.marked_process import LogOdds
 from BehaviorScreen.point_process.poisson_process import RateKernelFactory
 from BehaviorScreen.point_process.renewal_process import RenewalKernelFactory
@@ -17,10 +17,10 @@ TRUE = {"B": 3.0, "f_dip": 0.5, "t_dip": 0.1, "k_dip": 1.0, "alpha_B": 0.0,
         "JT_memory_A": 1.5, "JT_memory_t_peak": 0.25, "tau_refractory": 0.4, "k_refractory": 3.0, "s_JT": 0.6, "r_dispersion": 8.0}
 
 
-def chain(memory: bool = True) -> TurnChainProcess:
+def typed_sides(memory: bool = True) -> TypedSidesProcess:
     hunting = SidedType("JT", (JT,), LogOdds.oscillating(LogOdds.onset_pulse(A_init=1.0, k=1.0), FREQUENCY), LogOdds.trend())
     routine = SidedType("RT", (RT,), LogOdds.trend(), LogOdds.trend())
-    return TurnChainProcess(RateKernelFactory.onset_dip(), [hunting, routine], RenewalKernelFactory.weibull_recovery(), memory=memory)
+    return TypedSidesProcess(RateKernelFactory.onset_dip(), [hunting, routine], RenewalKernelFactory.weibull_recovery(), memory=memory)
 
 
 def simulated(model, n_fish: int, seed: int):
@@ -29,25 +29,25 @@ def simulated(model, n_fish: int, seed: int):
     return model.simulate_dataset(design(rng, n_fish), rng)
 
 
-def test_the_chain_asks_each_type_of_the_bouts_of_no_earlier_one() -> None:
-    model = chain()
+def test_each_type_is_asked_each_type_of_the_bouts_of_no_earlier_one() -> None:
+    model = typed_sides()
     dataset = simulated(model, 20, 0)
     category, side = dataset.marks["category"], dataset.marks["laterality"]
     assert set(np.unique(category)) <= {JT, RT, NO_CATEGORY}
     assert np.all(np.isin(side[category != NO_CATEGORY], [IPSI, CONTRA]))
-    terms = model.chain_terms(dataset, model.params_)
+    terms = model.mark_terms(dataset, model.params_)
     assert len(terms["JT"][0]) == len(category)  # every bout is asked whether it is a J-turn
     assert len(terms["RT"][0]) == np.sum(category != JT)  # the others whether it is a routine turn
     assert len(terms["RT_side"][0]) == np.sum(category == RT)
     assert model.nll(model.params_, dataset) == pytest.approx(model._nll(list(model.params_), dataset), rel=1e-9)  # JAX = NumPy
-    plain = chain(memory=False)
+    plain = typed_sides(memory=False)
     start = np.array(plain.initial_guesses)
     assert plain.nll(start, dataset) == pytest.approx(plain._nll(list(start), dataset), rel=1e-9)
 
 
 def test_the_memory_makes_j_turns_follow_j_turns() -> None:
     """After a J-turn, the next bout is a J-turn more often than after another bout."""
-    dataset = simulated(chain(), 40, 1)
+    dataset = simulated(typed_sides(), 40, 1)
     stream = dataset.event_fish_idx * dataset.num_trials + dataset.event_trials_idx
     order = np.lexsort((dataset.event_times, stream))
     is_jt, same = dataset.marks["category"][order] == JT, stream[order][1:] == stream[order][:-1]
@@ -56,9 +56,9 @@ def test_the_memory_makes_j_turns_follow_j_turns() -> None:
 
 
 def test_a_fit_recovers_the_oscillation_the_memory_and_the_fish_effect() -> None:
-    truth = ChainFrailty(chain(), {"JT": ["JT"]})
+    truth = TypedSidesFrailty(typed_sides(), {"JT": ["JT"]})
     dataset = simulated(truth, 60, 2)
-    fitted = ChainFrailty(chain(), {"JT": ["JT"]})
+    fitted = TypedSidesFrailty(typed_sides(), {"JT": ["JT"]})
     start = np.array(fitted.initial_guesses)
     assert fitted.nll(start, dataset) == pytest.approx(fitted._nll(list(start), dataset), rel=1e-9)  # JAX = NumPy
     fitted.fit(dataset)

@@ -3,18 +3,6 @@
   "initial": 12826.102901000106,
   "moved": 13419.319893726499
  },
- "GammaChainMixedEffects(JT_side)+Trial[TurnChain[OnsetDip, history: WeibullRecovery, JT: Oscillating(OnsetPulse) | Oscillating(OnsetPulse), RT: Oscillating(Trend) | Oscillating(SettlingStep), JT memory]]": {
-  "initial": 17475.713566761,
-  "moved": 18535.38306948539
- },
- "GammaChainMixedEffects(JT_side)[TurnChain[OnsetDip, history: WeibullRecovery, JT: Oscillating(OnsetPulse) | Oscillating(OnsetPulse), RT: Oscillating(Trend) | Oscillating(SettlingStep), JT memory]]": {
-  "initial": 18032.64836183531,
-  "moved": 19175.697321290296
- },
- "GammaChainMixedEffects(JT_side, JT)+Trial[TurnChain[OnsetDip, history: WeibullRecovery, JT: Oscillating(OnsetPulse) | Oscillating(OnsetPulse), RT: Oscillating(Trend) | Oscillating(SettlingStep), JT memory]]": {
-  "initial": 17311.775006229975,
-  "moved": 18075.435778319872
- },
  "GammaMixedEffects+Hour[Poisson Looming recovery \u03bb(t, m)]": {
   "initial": 8580.004431571924,
   "moved": 8614.195066657876
@@ -443,6 +431,18 @@
   "initial": 9740.646703168622,
   "moved": 9923.82304722539
  },
+ "GammaTypedSidesMixedEffects(JT_side)+Trial[TypedSides[OnsetDip, history: WeibullRecovery, JT: Oscillating(OnsetPulse) | Oscillating(OnsetPulse), RT: Oscillating(Trend) | Oscillating(SettlingStep), JT memory]]": {
+  "initial": 17475.713566761,
+  "moved": 18535.38306948539
+ },
+ "GammaTypedSidesMixedEffects(JT_side)[TypedSides[OnsetDip, history: WeibullRecovery, JT: Oscillating(OnsetPulse) | Oscillating(OnsetPulse), RT: Oscillating(Trend) | Oscillating(SettlingStep), JT memory]]": {
+  "initial": 18032.64836183531,
+  "moved": 19175.697321290296
+ },
+ "GammaTypedSidesMixedEffects(JT_side, JT)+Trial[TypedSides[OnsetDip, history: WeibullRecovery, JT: Oscillating(OnsetPulse) | Oscillating(OnsetPulse), RT: Oscillating(Trend) | Oscillating(SettlingStep), JT memory]]": {
+  "initial": 17311.775006229975,
+  "moved": 18075.435778319872
+ },
  "LognormalSideMixedEffects+Trial+Hour[SidedRenewal[Saturating PhototaxisDipExGaussianPeak | Saturating Phototaxis Contra \u03bb(t, m), history: WeibullRecovery, events: StimulusBurst(k=1)]]": {
   "initial": 12811.10795028229,
   "moved": 13400.465226239432
@@ -595,18 +595,6 @@
   "initial": 1431.143840003654,
   "moved": 1060.902838197194
  },
- "TurnChain[Homogeneous \u03bb, history: WeibullRecovery, JT: Constant | Constant, RT: Constant | Constant]": {
-  "initial": 18177.48022053599,
-  "moved": 18520.37145065992
- },
- "TurnChain[OnsetDip, history: WeibullRecovery, JT: Oscillating(OnsetPulse) | Oscillating(OnsetPulse), RT: Oscillating(Trend) | Oscillating(SettlingStep), JT memory]": {
-  "initial": 27240.55514328275,
-  "moved": 33299.57077336486
- },
- "TurnChain[OnsetDip, history: WeibullRecovery, JT: Oscillating(OnsetPulse) | Oscillating(OnsetPulse), RT: Oscillating(Trend) | Oscillating(SettlingStep)]": {
-  "initial": 27104.24057431549,
-  "moved": 33047.0256916279
- },
  "TypedPoisson[OnsetDip, forward: SettlingStep]": {
   "initial": 26400.48429666894,
   "moved": 33492.484822307466
@@ -618,6 +606,18 @@
  "TypedRenewal[OnsetDip, history: WeibullRecovery, forward: SettlingStep]": {
   "initial": 22382.413720084987,
   "moved": 26971.010072320598
+ },
+ "TypedSides[Homogeneous \u03bb, history: WeibullRecovery, JT: Constant | Constant, RT: Constant | Constant]": {
+  "initial": 18177.48022053599,
+  "moved": 18520.37145065992
+ },
+ "TypedSides[OnsetDip, history: WeibullRecovery, JT: Oscillating(OnsetPulse) | Oscillating(OnsetPulse), RT: Oscillating(Trend) | Oscillating(SettlingStep), JT memory]": {
+  "initial": 27240.55514328275,
+  "moved": 33299.57077336486
+ },
+ "TypedSides[OnsetDip, history: WeibullRecovery, JT: Oscillating(OnsetPulse) | Oscillating(OnsetPulse), RT: Oscillating(Trend) | Oscillating(SettlingStep)]": {
+  "initial": 27104.24057431549,
+  "moved": 33047.0256916279
  },
  "ZeroInflatedGammaMixedEffects[Poisson Homogeneous \u03bb]": {
   "initial": 8589.076068522641,

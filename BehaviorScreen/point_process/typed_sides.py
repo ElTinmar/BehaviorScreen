@@ -1,13 +1,13 @@
 """
 Every bout as one renewal process, each of one of several sided bout types or none, asked in order: of the first
 type (e.g. J-turns) or not; if not, of the second (routine turns) or not; and so on; a bout of a type then ipsi
-or contra. Any categorical distribution of the marks can be written so; the order picks which shares are simple
-(a first type that displaces the others leaves the later ones flat). With memory, a bout of the first type makes
+or contra. Any categorical distribution of the marks can be written so; the order picks what the parameters mean:
+the first type's log odds are its share of all bouts, a later type's its share of the bouts of no earlier type. With memory, a bout of the first type makes
 the next ones more likely of it for a while (hunting sequences): its log odds get A p(time since the last one;
 t_peak, k = 1). Each bout's marks are then conditioned on the earlier ones, so the likelihood stays exact; the
 memory counts the window's bouts only.
 
-TurnChainProcess: the renewal process and the marks; ChainFrailty: its fish gain and fish effects on the log
+TypedSidesProcess: the renewal process and the marks; TypedSidesFrailty: its fish gain and fish effects on the log
 odds of chosen levels (each a mixture of its own, log_binary_mixture).
 """
 from dataclasses import dataclass, replace
@@ -33,16 +33,16 @@ MEMORY_GUESSES, MEMORY_BOUNDS = [1.0, 0.22], [(-5.0, 10.0), (0.05, 2.0)]
 
 @dataclass
 class SidedType:
-    """A bout type of a chain: its name, its categories (codes of the dataset's category mark), the log odds of being of it and of ipsi."""
+    """A bout type of a TypedSides: its name, its categories (codes of the dataset's category mark), the log odds of being of it and of ipsi."""
     name: str
     categories: Tuple[int, ...]
     kind: RateKernel
     side: RateKernel
 
 
-class TurnChain:
+class TypedSides:
     """
-    The marks of a TurnChainProcess: per level k, the log odds of type k among the bouts of no earlier type (key
+    The marks of a TypedSidesProcess: per level k, the log odds of type k among the bouts of no earlier type (key
     "<name>") and of ipsi among those of type k ("<name>_side"). Its methods take the parameters of the rate kernel
     first (offset of them), then its own.
     """
@@ -64,7 +64,7 @@ class TurnChain:
         self.params_ = list(params)
 
     def _split(self, params: Sequence[float]) -> Tuple[Dict[str, Sequence[float]], Sequence[float]]:
-        """Each kernel's parameters and the memory's, out of a vector that starts with the rate kernel's and then the chain's."""
+        """Each kernel's parameters and the memory's, out of a vector that starts with the rate kernel's and then the types'."""
         out, i = {}, self.offset
         for key, kernel in self.kernels.items():
             out[key], i = params[i : i + len(kernel.param_names)], i + len(kernel.param_names)
@@ -86,7 +86,7 @@ class TurnChain:
             lag[order] = dataset.event_times[order] - before
             return {"level": level, "ipsi": np.asarray(dataset.marks["laterality"]) == IPSI, "lag": lag}
 
-        return dataset.cached(("turn_chain", tuple(t.categories for t in self.types)), compute)
+        return dataset.cached(("typed_sides", tuple(t.categories for t in self.types)), compute)
 
     def _memory(self, lag: np.ndarray, params: Sequence[float]) -> np.ndarray:
         """A p(lag; t_peak, 1), 0 without a previous bout of the first type (lag NaN)."""
@@ -159,48 +159,48 @@ class TurnChain:
         return {"category": category, "laterality": side, "selected": category != NO_CATEGORY}
 
 
-class TurnChainProcess(GroundRenewalProcess):
-    """lambda(t, m) = rho(t - last bout) * kernel(t, m) for every bout, its marks a TurnChain of types (memory: on the first type's log odds)."""
+class TypedSidesProcess(GroundRenewalProcess):
+    """lambda(t, m) = rho(t - last bout) * kernel(t, m) for every bout, its marks a TypedSides of types (memory: on the first type's log odds)."""
 
     def __init__(
         self, kernel: RateKernel, types: Sequence[SidedType], renewal_kernel: RenewalKernel, memory: bool = False,
         integration_dt: float = 0.02, gain_on_drive: bool = False,
     ) -> None:
         PointProcess.__init__(self, integration_dt)
-        self.chain, self._gain_on_drive = TurnChain(types, len(kernel.param_names), memory), gain_on_drive
-        self._n_marks = len(kernel.param_names) + len(self.chain.param_names)
+        self.typed_sides, self._gain_on_drive = TypedSides(types, len(kernel.param_names), memory), gain_on_drive
+        self._n_marks = len(kernel.param_names) + len(self.typed_sides.param_names)
         n = len(kernel.param_names)
         with_marks = replace(
             kernel, func=lambda t, trial, p: kernel.func(t, trial, p[:n]),
             integral_func=None if kernel.integral_func is None else (lambda a, b, trial, p: kernel.integral_func(a, b, trial, p[:n])),
-            param_names=kernel.param_names + self.chain.param_names, initial_guesses=list(kernel.initial_guesses) + self.chain.initial_guesses,
-            bounds=list(kernel.bounds) + self.chain.bounds,
+            param_names=kernel.param_names + self.typed_sides.param_names, initial_guesses=list(kernel.initial_guesses) + self.typed_sides.initial_guesses,
+            bounds=list(kernel.bounds) + self.typed_sides.bounds,
         )
         self.ground = RenewalProcess(with_marks, renewal_kernel, integration_dt=integration_dt)
         self.param_names, self.initial_guesses, self.bounds = self.ground.param_names, self.ground.initial_guesses, self.ground.bounds
         types_name = ", ".join(f"{t.name}: {t.kind.name} | {t.side.name}" for t in types)
-        self.name = f"TurnChain[{kernel.name}, history: {renewal_kernel.name}, {types_name}" + (f", {types[0].name} memory" if memory else "") + "]"
+        self.name = f"TypedSides[{kernel.name}, history: {renewal_kernel.name}, {types_name}" + (f", {types[0].name} memory" if memory else "") + "]"
         rhs = kernel.latex_formula.strip("$").split("=", 1)[-1].strip()
         self.latex_formula = rf"$\lambda = \rho(\Delta t_b)\,\lambda_{{all}},\ \lambda_{{all}} = {rhs}$"
 
     def set_params(self, params: np.ndarray) -> None:
         super().set_params(params)
-        self.chain.set_params(self.params_)
+        self.typed_sides.set_params(self.params_)
 
     def _mark_log_likelihood(self, dataset: PointProcessDataset, params: List[float]) -> float:
-        return self.chain.log_likelihood(dataset, params[: self._n_marks])
+        return self.typed_sides.log_likelihood(dataset, params[: self._n_marks])
 
     def _jax_mark_log_likelihood(self, params: jnp.ndarray, a: Arrays) -> jnp.ndarray:
-        return self.chain.jax_log_likelihood(params[: self._n_marks], a["marks"])
+        return self.typed_sides.jax_log_likelihood(params[: self._n_marks], a["marks"])
 
     def _mark_arrays(self, dataset: PointProcessDataset) -> Arrays:
-        return self.chain.jax_arrays(dataset)
+        return self.typed_sides.jax_arrays(dataset)
 
-    def chain_terms(self, dataset: PointProcessDataset, params: List[float]) -> Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray]]:
-        return self.chain.terms(dataset, params[: self._n_marks])
+    def mark_terms(self, dataset: PointProcessDataset, params: List[float]) -> Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray]]:
+        return self.typed_sides.terms(dataset, params[: self._n_marks])
 
-    def jax_chain_terms(self, params: jnp.ndarray, a: Arrays) -> Dict[str, Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]]:
-        return self.chain.jax_terms(params[: self._n_marks], a["marks"])
+    def jax_mark_terms(self, params: jnp.ndarray, a: Arrays) -> Dict[str, Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]]:
+        return self.typed_sides.jax_terms(params[: self._n_marks], a["marks"])
 
     @property
     def gain_scales_drive_only(self) -> bool:
@@ -218,18 +218,18 @@ class TurnChainProcess(GroundRenewalProcess):
     ) -> Tuple[np.ndarray, dict]:
         """Every bout given those before the window (others), then each one's marks in order."""
         times = self.ground.simulate_stream(dataset, t_idx, gain, rng, others=others)
-        return times, self.chain.draw(times, t_idx, rng, shifts or {})
+        return times, self.typed_sides.draw(times, t_idx, rng, shifts or {})
 
 
-class ChainFrailty(Frailty):
+class TypedSidesFrailty(Frailty):
     """
-    Frailty of a TurnChainProcess (fish gain, Gamma by default) with fish effects on the log odds of its levels:
+    Frailty of a TypedSidesProcess (fish gain, Gamma by default) with fish effects on the log odds of its levels:
     effects maps each effect's name to the keys it shifts (e.g. {"JT": ["JT"]}: fish that hunt more or less), each
     u_f ~ N(0, s^2) ('s_<name>'), independent of the gains and of each other, integrated by Gauss-Hermite quadrature.
     """
 
     def __init__(
-        self, base_process: TurnChainProcess, effects: Dict[str, Sequence[str]], r_init: float = 5.0, s_init: float = 0.5,
+        self, base_process: TypedSidesProcess, effects: Dict[str, Sequence[str]], r_init: float = 5.0, s_init: float = 0.5,
         gains: Optional[GainFamily] = None, n_nodes: int = 15, **frailty: object,
     ) -> None:
         super().__init__(base_process, gains or GammaFamily(r_init), **frailty)
@@ -240,13 +240,13 @@ class ChainFrailty(Frailty):
         self.bounds = self.bounds + [(1e-3, 5.0)] * len(self.effects)
         nodes, weights = np.polynomial.hermite_e.hermegauss(n_nodes)
         self._nodes, self._log_weights, self._modes = nodes, np.log(weights / weights.sum()), {name: np.zeros(0) for name in self.effects}
-        self.name = self.name.replace("MixedEffects", f"ChainMixedEffects({', '.join(self.effects)})", 1)
+        self.name = self.name.replace("MixedEffects", f"TypedSidesMixedEffects({', '.join(self.effects)})", 1)
 
     def _constants(self) -> Tuple:
         return len(self._nodes), tuple((name, tuple(keys)) for name, keys in self.effects.items()), *super()._constants()
 
     def _nll(self, params: List[float], dataset: PointProcessDataset) -> float:
-        terms, total = self.base_process.chain_terms(dataset, self._base_params(params)), 0.0
+        terms, total = self.base_process.mark_terms(dataset, self._base_params(params)), 0.0
         for name, keys in self.effects.items():
             fish, z, y = (np.concatenate(parts) for parts in zip(*(terms[key] for key in keys)))
             mixture, self._modes[name] = log_binary_mixture(dataset, fish, z, y, params[self._effect_idx[name]], self._modes[name], self._nodes, self._log_weights)
@@ -254,7 +254,7 @@ class ChainFrailty(Frailty):
         return super()._nll(params, dataset) - total
 
     def jax_nll(self, params: jnp.ndarray, a: Arrays) -> jnp.ndarray:
-        terms, total = self.base_process.jax_chain_terms(params[: self._n_base], a["base"]), 0.0
+        terms, total = self.base_process.jax_mark_terms(params[: self._n_base], a["base"]), 0.0
         for name, keys in self.effects.items():
             fish, z, y = (jnp.concatenate(parts) for parts in zip(*(terms[key] for key in keys)))
             total = total + jnp.sum(gains_jax.side_mixture(fish, z, y, params[self._effect_idx[name]], a["num_fish"], jnp.asarray(self._nodes), jnp.asarray(self._log_weights)))

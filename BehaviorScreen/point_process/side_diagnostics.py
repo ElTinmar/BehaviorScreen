@@ -11,7 +11,7 @@ sorted values against those of fish drawn from the model with the same
 events (a side preference per fish, then each event's side).
 A model of every bout and its type (marked_process) gets the same for the
 share of bouts that are turns, and with a subtype, for the share of the bouts of the type that are of it;
-one of every bout and a chain of sided types (chain_process) for each of its questions, also by the phase of
+one of every bout and sided types asked in order (typed_sides) for each of its questions, also by the phase of
 the stimulus's oscillation.
 """
 from typing import Dict, Optional, Tuple
@@ -213,27 +213,27 @@ def plot_side_diagnostics(dataset: PointProcessDataset, model: PointProcess, n_t
     return fig
 
 
-def chain_model(model: PointProcess) -> Optional[PointProcess]:
-    """The process of model or under it whose bouts' marks are a chain of sided types (chain_process), if any."""
-    while not hasattr(model, "chain"):
+def typed_sides_model(model: PointProcess) -> Optional[PointProcess]:
+    """The process of model or under it whose bouts' marks are sided types asked in order (typed_sides), if any."""
+    while not hasattr(model, "typed_sides"):
         if not hasattr(model, "base_process"):
             return None
         model = model.base_process
     return model
 
 
-def chain_events(dataset: PointProcessDataset, model: PointProcess) -> Dict[str, Dict[str, np.ndarray]]:
+def typed_sides_events(dataset: PointProcessDataset, model: PointProcess) -> Dict[str, Dict[str, np.ndarray]]:
     """
-    side_events for each question of model's chain of sided types ("JT": J-turn or not, "JT_side": ipsi or not, ...),
-    the probabilities averaged over the fish effect on it (ChainFrailty), with their nodes.
+    side_events for each question of model's sided types ("JT": J-turn or not, "JT_side": ipsi or not, ...),
+    the probabilities averaged over the fish effect on it (TypedSidesFrailty), with their nodes.
     """
-    base = chain_model(model)
-    chain, marks = base.chain, base.chain.marks(dataset)
-    z = chain.log_odds(dataset.event_times, dataset.event_trials_idx, marks["lag"], base.params_)
+    base = typed_sides_model(model)
+    types, marks = base.typed_sides, base.typed_sides.marks(dataset)
+    z = types.log_odds(dataset.event_times, dataset.event_trials_idx, marks["lag"], base.params_)
     spread = {key: model.params_[model._effect_idx[name]] for name, keys in getattr(model, "effects", {}).items() for key in keys}
     nodes, weights = np.polynomial.hermite_e.hermegauss(15)
     out = {}
-    for key, (asked, answer) in chain.masks(marks["level"], marks["ipsi"]).items():
+    for key, (asked, answer) in types.masks(marks["level"], marks["ipsi"]).items():
         q = expit(z[key][asked][:, None] + spread.get(key, 0.0) * nodes) if key in spread else expit(z[key][asked])[:, None]
         w = weights / weights.sum() if key in spread else np.ones(1)
         out[key] = {"time": dataset.event_times[asked], "trial": dataset.event_trials_idx[asked], "fish": dataset.event_fish_idx[asked],
@@ -241,12 +241,12 @@ def chain_events(dataset: PointProcessDataset, model: PointProcess) -> Dict[str,
     return out
 
 
-def plot_chain_diagnostics(dataset: PointProcessDataset, model: PointProcess, n_time_bins: int = 30, n_phase_bins: int = 12, settled_s: float = 2.0) -> plt.Figure:
+def plot_typed_sides_diagnostics(dataset: PointProcessDataset, model: PointProcess, n_time_bins: int = 30, n_phase_bins: int = 12, settled_s: float = 2.0) -> plt.Figure:
     """
-    Per question of the chain, as plot_side_diagnostics, with the calibration by the phase of the stimulus's
+    Per question of the sided types, as plot_side_diagnostics, with the calibration by the phase of the stimulus's
     oscillation (bouts from settled_s on) between the trial and the fish panels.
     """
-    events, frequency = chain_events(dataset, model), chain_model(model).chain.frequency
+    events, frequency = typed_sides_events(dataset, model), typed_sides_model(model).typed_sides.frequency
     fig, axes = plt.subplots(len(events), 5, figsize=(26, 4.6 * len(events)), layout="constrained", squeeze=False)
     rng = np.random.default_rng(0)
     for row, (key, ev) in zip(axes, events.items()):

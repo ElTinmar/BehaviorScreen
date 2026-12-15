@@ -14,7 +14,7 @@ from BehaviorScreen.point_process.frailty import (
     ZeroInflatedGammaMixedEffectsProcess,
 )
 from BehaviorScreen.screen.loader import BehavioralDataLoader
-from BehaviorScreen.point_process.chain_process import ChainFrailty, SidedType, TurnChainProcess
+from BehaviorScreen.point_process.typed_sides import TypedSidesFrailty, SidedType, TypedSidesProcess
 from BehaviorScreen.point_process.marked_process import (
     LogOdds, MarkedPoissonProcess, MarkedRenewalProcess, SubtypeFrailty, TurnSideFrailty, TypedPoissonProcess, TypedRenewalProcess, TypeFrailty,
 )
@@ -231,31 +231,31 @@ def omr_forward_burst_models() -> List[PointProcess]:
     ]
 
 
-def prey_chain_models() -> List[PointProcess]:
+def prey_typed_sides_models() -> List[PointProcess]:
     """
     Every bout during prey as one renewal process with a brief dip at onset, each a J-turn or not, if not a routine
-    turn or not, and each turn ipsi or contra (TurnChainProcess). J-turns: a share that peaks after onset, J-turns
+    turn or not, and each turn ipsi or contra (TypedSidesProcess). J-turns: a share that peaks after onset, J-turns
     and their side locked to the prey's back and forth (LogOdds.oscillating, fundamental and 2nd harmonic); routine
     turns: a flat share and a contra bias that settles after onset, both with the oscillation as well. First
     constants, then these kernels, then J-turns that make the next bouts J-turns (hunting sequences: memory), then
     a fish gain and fish side preference of the J-turns, a trial gain as well, and fish that hunt more or less.
     """
-    def chain(kernels: bool = True, memory: bool = False) -> TurnChainProcess:
+    def bouts(kernels: bool = True, memory: bool = False) -> TypedSidesProcess:
         osc = lambda base, init=(0.0, 0.0, 0.0, 0.0): LogOdds.oscillating(base, PREY_STIM_FREQ, init) if kernels else LogOdds.constant()
         types = [
             SidedType("JT", (bouts_category_name_short.index("JT"),), osc(LogOdds.onset_pulse(A_init=1.0), (0.12, 0.22, -0.11, -0.17)), osc(LogOdds.onset_pulse())),
             SidedType("RT", (bouts_category_name_short.index("RT"),), osc(LogOdds.trend()), osc(LogOdds.settling_step(tau_init=0.2, A_init=-0.5))),
         ]
         kernel = RateKernelFactory.onset_dip() if kernels else flat()
-        return TurnChainProcess(kernel, types, RenewalKernelFactory.weibull_recovery(), memory=memory)
+        return TypedSidesProcess(kernel, types, RenewalKernelFactory.weibull_recovery(), memory=memory)
     side = {"JT_side": ["JT_side"]}
     return [
-        chain(kernels=False),
-        chain(),
-        chain(memory=True),
-        ChainFrailty(chain(memory=True), side),
-        ChainFrailty(chain(memory=True), side, trial_gain=True),
-        ChainFrailty(chain(memory=True), {**side, "JT": ["JT"]}, trial_gain=True),
+        bouts(kernels=False),
+        bouts(),
+        bouts(memory=True),
+        TypedSidesFrailty(bouts(memory=True), side),
+        TypedSidesFrailty(bouts(memory=True), side, trial_gain=True),
+        TypedSidesFrailty(bouts(memory=True), {**side, "JT": ["JT"]}, trial_gain=True),
     ]
 
 
@@ -412,7 +412,7 @@ def get_model_config() -> Dict[str, dict]:
     gratings = ["grating right", "grating left"]
     marked = marked_models()
     forward, bursts = omr_forward_models(), omr_forward_burst_models()
-    hunting = prey_chain_models()
+    hunting = prey_typed_sides_models()
     # OMR: the turns' share starts low and settles; the bias toward the motion switches on from none at onset, peaks
     # ~0.5 s after onset, settles, and grows over trials until it levels off
     lateral = lateral_motion_models("turn", lambda: LogOdds.settling_step(tau_init=1.0), lambda: saturating_trials(LogOdds.gated_pulse(A_init=0.4)))

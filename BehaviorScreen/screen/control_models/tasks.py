@@ -29,7 +29,7 @@ from BehaviorScreen.point_process.inference import ModelComparator
 from BehaviorScreen.point_process.io import save_csv, save_fig
 from BehaviorScreen.point_process.point_process import PointProcess
 from BehaviorScreen.point_process.marked_process import TypeView, subtype_name
-from BehaviorScreen.point_process.side_diagnostics import chain_model, plot_chain_diagnostics, plot_side_diagnostics, type_model
+from BehaviorScreen.point_process.side_diagnostics import typed_sides_model, plot_typed_sides_diagnostics, plot_side_diagnostics, type_model
 from BehaviorScreen.point_process.sided_process import CONTRA, IPSI, NONDIRECTIONAL, SIDE_NAMES, SideView, sided_base, type_name
 
 # (subdirectory, figure name, plot function, keyword arguments)
@@ -316,8 +316,8 @@ def plot_model(dataset: PointProcessDataset, model: PointProcess, out_dir: Path)
         plot_sides(dataset, model, out_dir)
     elif type_model(model) is not None:
         plot_types(dataset, model, out_dir)
-    elif chain_model(model) is not None:
-        save_fig(plot_chain_diagnostics(dataset, model), out_dir, "chain_diagnostics")
+    elif typed_sides_model(model) is not None:
+        save_fig(plot_typed_sides_diagnostics(dataset, model), out_dir, "typed_sides_diagnostics")
     plt.close("all")
 
 
@@ -331,11 +331,11 @@ def plot_rungs(models: list, dataset: PointProcessDataset, model_dir: Path, n_jo
 
 # Name pieces -> folder tokens, in folder order; each token at most once.
 FOLDER_TOKENS = [
-    (r"^ZeroInflated", "zi"), (r"GammaTurnSideMixedEffects", "turn_side_gain"), (r"GammaTypeMixedEffects", "type_gain"), (r"GammaSubtypeMixedEffects", "subtype_gain"), (r"GammaChainMixedEffects", "chain_gain"), (r"GammaSideMixedEffects", "side_gain"), (r"GammaMixedEffects", "gain"),
+    (r"^ZeroInflated", "zi"), (r"GammaTurnSideMixedEffects", "turn_side_gain"), (r"GammaTypeMixedEffects", "type_gain"), (r"GammaSubtypeMixedEffects", "subtype_gain"), (r"GammaTypedSidesMixedEffects", "tsides_gain"), (r"GammaSideMixedEffects", "side_gain"), (r"GammaMixedEffects", "gain"),
     (r"LognormalSideMixedEffects", "side_lngain"), (r"LognormalMixedEffects", "lngain"),
     (r"DiscreteSideMixedEffects", "side_dgain"), (r"DiscreteMixedEffects", "dgain"),
     (r"BaselineOnly", "baseline_gain"), (r"\+Trial", "trial"), (r"\+Hour", "hour"), (r"SidedSurvival", "sided_survival"),
-    (r"(?<!Sided)Survival ", "survival"), (r"Marked", "marked"), (r"Typed", "typed"), (r"TurnChain", "chain"), (r" memory", "mem"), (r"Renewal", "renewal"), (r"MarkedPoisson|TypedPoisson", "poisson"), (r"Hawkes", "hawkes"),
+    (r"(?<!Sided)Survival ", "survival"), (r"Marked", "marked"), (r"Typed(?!Sides)", "typed"), (r"TypedSides\[", "tsides"), (r" memory", "mem"), (r"Renewal", "renewal"), (r"MarkedPoisson|TypedPoisson", "poisson"), (r"Hawkes", "hawkes"),
     (r"Saturating", "sat"), (r"\+Ceiling", "ceil"), (r"\+Engagement", "eng"), (r"\+Active", "act"),
 ]
 
