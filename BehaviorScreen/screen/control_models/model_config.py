@@ -1,6 +1,6 @@
 """Experiments: the dataset each one is built from and the candidate models, in a fixed order."""
 
-from typing import Any, Callable, Dict, List, Optional, Sequence, Union
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from megabouts.utils import bouts_category_name_short
 from BehaviorScreen.core import SACCADE_CATEGORY_NAMES, Laterality, Stim
@@ -231,31 +231,31 @@ def omr_forward_burst_models() -> List[PointProcess]:
     ]
 
 
-def prey_typed_sides_models() -> List[PointProcess]:
+# A sided type of typed_sides_models: its name, its categories, and its kernels: the log odds of being of it and of ipsi.
+TypeSpec = Tuple[str, Sequence[str], Callable[[], RateKernel], Callable[[], RateKernel]]
+
+
+def typed_sides_models(spec: Sequence[TypeSpec]) -> List[PointProcess]:
     """
-    Every bout during prey as one renewal process with a brief dip at onset, each a J-turn or not, if not a routine
-    turn or not, and each turn ipsi or contra (TypedSidesProcess). J-turns: a share that peaks after onset, J-turns
-    and their side locked to the prey's back and forth (LogOdds.oscillating, fundamental and 2nd harmonic); routine
-    turns: a flat share and a contra bias that settles after onset, both with the oscillation as well. First
-    constants, then these kernels, then J-turns that make the next bouts J-turns (hunting sequences: memory), then
-    a fish gain and fish side preference of the J-turns, a trial gain as well, and fish that hunt more or less.
+    Every bout as one renewal process, each of the sided types of spec asked in order (TypedSidesProcess: the first
+    type's log odds are its share of all bouts), and each one ipsi or contra. First constants, then a brief dip of
+    the rate at onset and the types' kernels, then bouts of the first type that make the next ones of it (memory),
+    then a fish gain and fish side preference of the first type, a trial gain as well, and fish that differ in how
+    often their bouts are of the first type.
     """
     def bouts(kernels: bool = True, memory: bool = False) -> TypedSidesProcess:
-        osc = lambda base, init=(0.0, 0.0, 0.0, 0.0): LogOdds.oscillating(base, PREY_STIM_FREQ, init) if kernels else LogOdds.constant()
-        types = [
-            SidedType("JT", (bouts_category_name_short.index("JT"),), osc(LogOdds.onset_pulse(A_init=1.0), (0.12, 0.22, -0.11, -0.17)), osc(LogOdds.onset_pulse())),
-            SidedType("RT", (bouts_category_name_short.index("RT"),), osc(LogOdds.trend()), osc(LogOdds.settling_step(tau_init=0.2, A_init=-0.5))),
-        ]
-        kernel = RateKernelFactory.onset_dip() if kernels else flat()
-        return TypedSidesProcess(kernel, types, RenewalKernelFactory.weibull_recovery(), memory=memory)
-    side = {"JT_side": ["JT_side"]}
+        types = [SidedType(name, tuple(bouts_category_name_short.index(c) for c in categories), kind() if kernels else LogOdds.constant(),
+                           side() if kernels else LogOdds.constant()) for name, categories, kind, side in spec]
+        return TypedSidesProcess(RateKernelFactory.onset_dip() if kernels else flat(), types, RenewalKernelFactory.weibull_recovery(), memory=memory)
+    first = spec[0][0]
+    side = {f"{first}_side": [f"{first}_side"]}
     return [
         bouts(kernels=False),
         bouts(),
         bouts(memory=True),
         TypedSidesFrailty(bouts(memory=True), side),
         TypedSidesFrailty(bouts(memory=True), side, trial_gain=True),
-        TypedSidesFrailty(bouts(memory=True), {**side, "JT": ["JT"]}, trial_gain=True),
+        TypedSidesFrailty(bouts(memory=True), {**side, first: [first]}, trial_gain=True),
     ]
 
 
@@ -412,12 +412,25 @@ def get_model_config() -> Dict[str, dict]:
     gratings = ["grating right", "grating left"]
     marked = marked_models()
     forward, bursts = omr_forward_models(), omr_forward_burst_models()
-    hunting = prey_typed_sides_models()
+    # prey: J-turns, a share that peaks after onset, J-turns and their side locked to the prey's back and forth
+    # (fundamental and 2nd harmonic, started from prey_capture_ipsi's phases); routine turns, a flat share and a
+    # contra bias that settles after onset, both with the oscillation as well; memory: hunting sequences
+    osc = lambda base, init=(0.0, 0.0, 0.0, 0.0): lambda: LogOdds.oscillating(base(), PREY_STIM_FREQ, init)
+    hunting = typed_sides_models([
+        ("JT", ["JT"], osc(lambda: LogOdds.onset_pulse(A_init=1.0), (0.12, 0.22, -0.11, -0.17)), osc(LogOdds.onset_pulse)),
+        ("RT", ["RT"], osc(LogOdds.trend), osc(lambda: LogOdds.settling_step(tau_init=0.2, A_init=-0.5))),
+    ])
     # OMR: the turns' share starts low and settles; the bias toward the motion switches on from none at onset, peaks
     # ~0.5 s after onset, settles, and grows over trials until it levels off
-    lateral = lateral_motion_models("turn", lambda: LogOdds.settling_step(tau_init=1.0), lambda: saturating_trials(LogOdds.gated_pulse(A_init=0.4)))
+    omr_kernels = (lambda: LogOdds.settling_step(tau_init=1.0), lambda: saturating_trials(LogOdds.gated_pulse(A_init=0.4)))
+    lateral = lateral_motion_models("turn", *omr_kernels)
     # OKR: a brief rise of the swims' share after onset; a bias toward the rotation without time course within the trial
-    rotation = lateral_motion_models("swim", lambda: LogOdds.onset_pulse(A_init=0.3, k=1.0), LogOdds.trend)
+    okr_kernels = (lambda: LogOdds.onset_pulse(A_init=0.3, k=1.0), LogOdds.trend)
+    rotation = lateral_motion_models("swim", *okr_kernels)
+    # the same bouts by type, each with the kernels of the pooled type: OMR, high-angle then routine turns; OKR,
+    # S2 then S1 swims, then turns (RT and HAT)
+    lateral_types = typed_sides_models([("HAT", ["HAT"], *omr_kernels), ("RT", ["RT"], *omr_kernels)])
+    rotation_types = typed_sides_models([("S2", ["S2"], *okr_kernels), ("S1", ["S1"], *okr_kernels), ("turn", ["RT", "HAT"], *okr_kernels)])
 
     return {
         "prey_capture_ipsi": experiment(
@@ -623,6 +636,10 @@ def get_model_config() -> Dict[str, dict]:
             dataset(LATERAL_TURNS, [IPSI, CONTRA], 9.0, epoch_name=gratings, all_bouts=True), lateral, null=lateral[0],
             prune={"side pulse k = 1": {"side_k": 1.0}, "dip k = 1": {"k_dip": 1.0}},
         ),
+        # the same bouts as omr_lateral_bouts, each a high-angle turn, a routine turn or neither: one more mark, so a ladder of its own
+        "omr_lateral_types": experiment(
+            dataset(LATERAL_TURNS, [IPSI, CONTRA], 9.0, epoch_name=gratings, all_bouts=True), lateral_types, null=lateral_types[0],
+        ),
         # every bout during forward gratings, and whether it is a forward swim
         "omr_forward_bouts": experiment(
             dataset(FORWARD_SWIMS, NONDIRECTIONAL, 9.0, epoch_name="grating forward", all_bouts=True), forward, null=forward[0],
@@ -638,6 +655,10 @@ def get_model_config() -> Dict[str, dict]:
         # every bout during the pinwheel, whether it is a swim of OKR_SWIMS and to which side
         "okr_bouts": experiment(
             dataset(OKR_SWIMS, [IPSI, CONTRA], 9.0, stim=Stim.OKR, all_bouts=True), rotation, null=rotation[0], prune={"dip k = 1": {"k_dip": 1.0}},
+        ),
+        # the same bouts as okr_bouts, each an S2 or S1 swim, a turn or none of them
+        "okr_types": experiment(
+            dataset(OKR_SWIMS, [IPSI, CONTRA], 9.0, stim=Stim.OKR, all_bouts=True), rotation_types, null=rotation_types[0],
         ),
         "okr_conjugate_saccades": experiment(
             dataset("Conjugate", [IPSI, CONTRA], 9.0, stim=Stim.OKR), sided_models(flat, flat) + [side_gamma(sided(flat(), flat()), time_of_day=True)],

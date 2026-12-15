@@ -260,6 +260,8 @@ def plot_typed_sides_diagnostics(dataset: PointProcessDataset, model: PointProce
             _plot_calibration(row[2], (np.arange(n_phase_bins) + 0.5) / n_phase_bins, late, np.minimum((phase * n_phase_bins).astype(int), n_phase_bins - 1),
                               f"phase of the stimulus cycle (from {settled_s:g} s)", what)
             row[2].set(title=f"{label}: by phase", xlim=(0, 1))
+        else:
+            row[2].axis("off")
         _plot_fish(row[3], ev, fish_count_variance(ev, None, dataset.num_fish, ""), dataset.num_fish, what)
         _plot_fish_qq(row[4], *fish_fraction_draws(ev, None, dataset.num_fish, rng, ""), what)
     fig.suptitle(f"{model.name}: is each bout's type, and each turn's side, as likely as the model says?", fontsize=11)

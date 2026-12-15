@@ -81,7 +81,7 @@ def reference_dataset(num_fish: int = 40, num_trials: int = 10, duration_s: floa
     def dataset(streams: List, marks: bool) -> PointProcessDataset:
         times = np.concatenate([t for _, _, t in streams])
         side = {"laterality": np.where(rng.random(len(times)) < 0.4, IPSI, CONTRA), "selected": np.ones(len(times), bool),
-                "subtype": np.arange(len(times)) % 3 == 0, "category": np.array([6, 8, 0, 0, 6])[np.arange(len(times)) % 5]} if marks else {}
+                "subtype": np.arange(len(times)) % 3 == 0, "category": np.array([6, 8, 7, 2, 1, 0, 6])[np.arange(len(times)) % 7]} if marks else {}
         return PointProcessDataset(
             event_times=times,
             event_trials_idx=np.concatenate([np.full(len(t), m) for _, m, t in streams]),
