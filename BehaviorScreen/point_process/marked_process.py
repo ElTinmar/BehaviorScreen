@@ -87,10 +87,11 @@ class LogOdds:
         )
 
     @staticmethod
-    def settling_step(tau_init: float = 0.1) -> RateKernel:
+    def settling_step(tau_init: float = 0.1, A_init: float = 1.0) -> RateKernel:
         """
         z_inf + alpha m - A e^(alpha_A m) e^(-t / tau): the lasting log odds z_inf, reached from z_inf - A at onset
-        with time constant tau (A: how far the bouts started before the stimulus acted fall short of it).
+        with time constant tau (A: how far the bouts started before the stimulus acted fall short of it; A_init < 0
+        where they start above it).
         """
 
         def _func(t: np.ndarray, trial: np.ndarray, p: List[float]) -> np.ndarray:
@@ -99,9 +100,31 @@ class LogOdds:
 
         return RateKernel(
             name="SettlingStep", func=_func, param_names=["z_inf", "alpha", "A", "alpha_A", "tau"],
-            initial_guesses=[0.0, 0.0, 1.0, 0.0, tau_init],
+            initial_guesses=[0.0, 0.0, A_init, 0.0, tau_init],
             bounds=[(-10.0, 10.0), (-1.0, 1.0), (-10.0, 10.0), (-1.0, 1.0), (0.01, 20.0)],
             latex_formula=r"$z = z_\infty + \alpha m - A e^{\alpha_A m} e^{-t/\tau}$",
+        )
+
+    @staticmethod
+    def oscillating(base: RateKernel, frequency: float, init: Tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)) -> RateKernel:
+        """
+        base + e^(alpha_osc m) (a1 cos wt + b1 sin wt + a2 cos 2wt + b2 sin 2wt), w = 2 pi frequency: log odds that follow a
+        stimulus oscillating at frequency (the prey moving back and forth), both harmonics with their own amplitude and phase
+        in linear coefficients (no circular parameter), and the locking changing across trials (alpha_osc). init: (a1, b1, a2, b2).
+        """
+        n, w = len(base.param_names), 2.0 * np.pi * frequency
+
+        def _func(t: np.ndarray, trial: np.ndarray, p: List[float]) -> np.ndarray:
+            a1, b1, a2, b2, alpha = p[n:]
+            wave = a1 * xp.cos(w * t) + b1 * xp.sin(w * t) + a2 * xp.cos(2 * w * t) + b2 * xp.sin(2 * w * t)
+            return base.func(t, trial, p[:n]) + xp.exp(alpha * trial) * wave
+
+        rhs = base.latex_formula.strip("$").split("=", 1)[-1].strip()
+        return RateKernel(
+            name=f"Oscillating({base.name})", func=_func, constants=(frequency, *base.constants),
+            param_names=[*base.param_names, "osc_a1", "osc_b1", "osc_a2", "osc_b2", "osc_alpha"],
+            initial_guesses=[*base.initial_guesses, *init, 0.0], bounds=[*base.bounds, *[(-5.0, 5.0)] * 4, (-1.0, 1.0)],
+            latex_formula=rf"$z = {rhs} + e^{{\alpha_{{osc}} m}}\sum_{{h=1,2}}(a_h \cos h\omega t + b_h \sin h\omega t),\ \omega = 2\pi \times {frequency:.3g}\,\mathrm{{Hz}}$",
         )
 
 

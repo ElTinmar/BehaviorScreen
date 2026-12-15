@@ -7,8 +7,10 @@ import pytest
 from scipy.integrate import quad
 
 from .conftest import reference_dataset
+from .test_chain import chain
 from .test_time_of_day import FACTORIES as GAIN_MODELS
 
+from BehaviorScreen.point_process.chain_process import ChainFrailty
 from BehaviorScreen.point_process.dataset import PointProcessDataset
 from BehaviorScreen.point_process.frailty import SideFrailty
 from BehaviorScreen.point_process.point_process import PointProcess
@@ -36,6 +38,7 @@ MODELS: Dict[str, Callable[[], PointProcess]] = {
     **GAIN_MODELS,
     "sided renewal + side": lambda: SideFrailty(SidedRenewalProcess(shaped(), flat(), recovery(), burst()), trial_gain=True),
     "sided survival + side": lambda: SideFrailty(SidedSurvivalProcess(bump())),
+    "turn chain + effects": lambda: ChainFrailty(chain(), {"JT": ["JT"], "side": ["JT_side", "RT_side"]}, trial_gain=True),
 }
 
 

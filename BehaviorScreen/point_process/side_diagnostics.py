@@ -10,7 +10,9 @@ whether the fish's fractions are spread the way the model's are: their
 sorted values against those of fish drawn from the model with the same
 events (a side preference per fish, then each event's side).
 A model of every bout and its type (marked_process) gets the same for the
-share of bouts that are turns, and with a subtype, for the share of the bouts of the type that are of it.
+share of bouts that are turns, and with a subtype, for the share of the bouts of the type that are of it;
+one of every bout and a chain of sided types (chain_process) for each of its questions, also by the phase of
+the stimulus's oscillation.
 """
 from typing import Dict, Optional, Tuple
 
@@ -47,13 +49,20 @@ def _binned(groups: np.ndarray, n_groups: int, ev: Dict[str, np.ndarray]) -> Tup
     return count(), count(ev["is_ipsi"]), count(p), count(p * (1 - p))
 
 
+def _nodes(ev: Dict[str, np.ndarray], base: Optional[PointProcess], at_nodes: str) -> Tuple[np.ndarray, np.ndarray]:
+    """The model's probabilities of ev's events across its fish effect and their weights: ev's own, base's at_nodes, or none."""
+    if "nodes" in ev:
+        return ev["nodes"]
+    return getattr(base, at_nodes)(ev["time"], ev["trial"]) if hasattr(base, at_nodes) else (ev["p_ipsi"][:, None], np.ones(1))
+
+
 def fish_count_variance(ev: Dict[str, np.ndarray], base: PointProcess, n_fish: int, at_nodes: str = "ipsi_at_nodes") -> np.ndarray:
     """
     Variance of each fish's ipsi count (or of ev's kind, at_nodes: the model's probabilities across
     its fish effect) under the model: binomial at each fish effect, plus the spread of the expected
     count across them.
     """
-    q, w = getattr(base, at_nodes)(ev["time"], ev["trial"]) if hasattr(base, at_nodes) else (ev["p_ipsi"][:, None], np.ones(1))
+    q, w = _nodes(ev, base, at_nodes)
     per_fish = lambda x: np.stack([np.bincount(ev["fish"], column, minlength=n_fish) for column in x.T], axis=1)
     expected = per_fish(q)
     return per_fish(q * (1 - q)) @ w + expected**2 @ w - (expected @ w) ** 2
@@ -67,7 +76,7 @@ def fish_fraction_draws(
     draws from the model given the fish's events (draws x fish): a fish effect u_f ~ N(0, s^2) on the log odds per
     fish (its centre and spread read off the model's quadrature nodes), then each event's kind.
     """
-    q, w = getattr(base, at_nodes)(ev["time"], ev["trial"]) if hasattr(base, at_nodes) else (ev["p_ipsi"][:, None], np.ones(1))
+    q, w = _nodes(ev, base, at_nodes)
     log_odds = logit(np.clip(q, 1e-12, 1 - 1e-12))
     centre = log_odds @ (w / w.sum())
     spread = np.sqrt(((log_odds - centre[:, None]) ** 2) @ (w / w.sum()))
@@ -201,4 +210,57 @@ def plot_side_diagnostics(dataset: PointProcessDataset, model: PointProcess, n_t
         marks = [f"each bout's type ({type_name(model)} or not)"] + ["each one's side"] * sided + [f"each one's {subtypes['name']} or not"] * (subtypes is not None)
         question = f"is {', and '.join(marks)},"
     fig.suptitle(f"{model.name}: {question} as likely as the model says?", fontsize=11)
+    return fig
+
+
+def chain_model(model: PointProcess) -> Optional[PointProcess]:
+    """The process of model or under it whose bouts' marks are a chain of sided types (chain_process), if any."""
+    while not hasattr(model, "chain"):
+        if not hasattr(model, "base_process"):
+            return None
+        model = model.base_process
+    return model
+
+
+def chain_events(dataset: PointProcessDataset, model: PointProcess) -> Dict[str, Dict[str, np.ndarray]]:
+    """
+    side_events for each question of model's chain of sided types ("JT": J-turn or not, "JT_side": ipsi or not, ...),
+    the probabilities averaged over the fish effect on it (ChainFrailty), with their nodes.
+    """
+    base = chain_model(model)
+    chain, marks = base.chain, base.chain.marks(dataset)
+    z = chain.log_odds(dataset.event_times, dataset.event_trials_idx, marks["lag"], base.params_)
+    spread = {key: model.params_[model._effect_idx[name]] for name, keys in getattr(model, "effects", {}).items() for key in keys}
+    nodes, weights = np.polynomial.hermite_e.hermegauss(15)
+    out = {}
+    for key, (asked, answer) in chain.masks(marks["level"], marks["ipsi"]).items():
+        q = expit(z[key][asked][:, None] + spread.get(key, 0.0) * nodes) if key in spread else expit(z[key][asked])[:, None]
+        w = weights / weights.sum() if key in spread else np.ones(1)
+        out[key] = {"time": dataset.event_times[asked], "trial": dataset.event_trials_idx[asked], "fish": dataset.event_fish_idx[asked],
+                    "is_ipsi": answer[asked].astype(float), "p_ipsi": q @ w, "nodes": (q, w)}
+    return out
+
+
+def plot_chain_diagnostics(dataset: PointProcessDataset, model: PointProcess, n_time_bins: int = 30, n_phase_bins: int = 12, settled_s: float = 2.0) -> plt.Figure:
+    """
+    Per question of the chain, as plot_side_diagnostics, with the calibration by the phase of the stimulus's
+    oscillation (bouts from settled_s on) between the trial and the fish panels.
+    """
+    events, frequency = chain_events(dataset, model), chain_model(model).chain.frequency
+    fig, axes = plt.subplots(len(events), 5, figsize=(26, 4.6 * len(events)), layout="constrained", squeeze=False)
+    rng = np.random.default_rng(0)
+    for row, (key, ev) in zip(axes, events.items()):
+        what = "ipsi" if key.endswith("_side") else key
+        label = f"{key.removesuffix('_side')} {what}" if what == "ipsi" else f"{key} (of the bouts of no earlier type)"
+        plot_time_and_trial_calibration(row[0], row[1], dataset, model, n_time_bins, ev, what)
+        row[0].set_title(f"{label}: by time")
+        if frequency is not None:
+            late = {k: v[ev["time"] >= settled_s] for k, v in ev.items() if k != "nodes"}
+            phase = (late["time"] * frequency) % 1.0
+            _plot_calibration(row[2], (np.arange(n_phase_bins) + 0.5) / n_phase_bins, late, np.minimum((phase * n_phase_bins).astype(int), n_phase_bins - 1),
+                              f"phase of the stimulus cycle (from {settled_s:g} s)", what)
+            row[2].set(title=f"{label}: by phase", xlim=(0, 1))
+        _plot_fish(row[3], ev, fish_count_variance(ev, None, dataset.num_fish, ""), dataset.num_fish, what)
+        _plot_fish_qq(row[4], *fish_fraction_draws(ev, None, dataset.num_fish, rng, ""), what)
+    fig.suptitle(f"{model.name}: is each bout's type, and each turn's side, as likely as the model says?", fontsize=11)
     return fig
