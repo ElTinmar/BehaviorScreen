@@ -29,17 +29,19 @@ CATEGORIES = list(bouts_category_name_short)
 
 
 def bout_times(dataset: PointProcessDataset) -> Dict[str, np.ndarray]:
-    """Every bout in the trial window, by kind: all, the events (ipsi and contra if they have sides, else by category), the other bouts."""
+    """Every bout in the trial window, by kind: all, the events (the selected ones of a dataset of every bout; ipsi and contra if they have sides, else by category), the other bouts."""
     within = lambda times: times[(times >= 0) & (times < dataset.duration_s)]
-    side, category = dataset.marks["laterality"], dataset.marks["category"]
+    selected = np.asarray(dataset.marks.get("selected", np.ones(len(dataset.event_times), bool)), bool)  # of every bout: the experiment's
+    times, side, category = dataset.event_times[selected], dataset.marks["laterality"][selected], dataset.marks["category"][selected]
     sides = {"ipsi": IPSI, "contra": CONTRA}
     if np.isin(side, [IPSI, CONTRA]).all() and len(np.unique(category)) > 1:
-        events = {f"{CATEGORIES[c]} {name}": within(dataset.event_times[(category == c) & (side == s)]) for c in np.unique(category) for name, s in sides.items()}
+        events = {f"{CATEGORIES[c]} {name}": within(times[(category == c) & (side == s)]) for c in np.unique(category) for name, s in sides.items()}
     elif np.isin(side, [IPSI, CONTRA]).all():
-        events = {name: within(dataset.event_times[side == s]) for name, s in sides.items()}
+        events = {name: within(times[side == s]) for name, s in sides.items()}
     else:
-        events = {CATEGORIES[c]: within(dataset.event_times[category == c]) for c in np.unique(category)}
-    others = np.concatenate([within(dataset.other_times(f, t)) for f, t, _ in dataset.iter_streams()])
+        events = {CATEGORIES[c]: within(times[category == c]) for c in np.unique(category)}
+    histories = np.concatenate([within(dataset.other_times(f, t)) for f, t, _ in dataset.iter_streams()])
+    others = np.concatenate([histories, within(dataset.event_times[~selected])])
     return {"all": within(dataset.history.event_times), **events, "other": others}
 
 
