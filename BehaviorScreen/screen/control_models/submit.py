@@ -15,7 +15,7 @@ from BehaviorScreen.jobs import Jobs, add_local_argument
 from BehaviorScreen.screen.paths import CONTROL_FITS
 
 EXPERIMENTS = Path(__file__).with_name("experiments.txt").read_text().split()
-EXPLORATORY = ["phototaxis_bouts", "omr_forward_bouts", "omr_forward_bursts", "omr_lateral_bouts", "okr_bouts"]  # fitted only when named: not in the screen
+EXPLORATORY = ["phototaxis_bouts", "omr_forward_bouts", "omr_forward_bursts", "omr_lateral_bouts", "okr_bouts", "prey_capture_bouts"]  # fitted only when named: not in the screen
 HEAVY = {"after_looming", "phototaxis", "phototaxis_bouts"}
 LIGHT = {"prey_capture_convergent_saccade", "prey_capture_divergent_saccade", "okr_conjugate_saccades", "looming",
          "looming_divergent_saccade", "dark_flash"}
