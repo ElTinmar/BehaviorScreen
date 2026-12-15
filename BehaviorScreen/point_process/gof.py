@@ -12,6 +12,8 @@ import pandas as pd
 from scipy.integrate import trapezoid
 from scipy.stats import norm, spearmanr
 
+from BehaviorScreen.core import Laterality
+
 from .dataset import PointProcessDataset
 from .inference import refit_replicates
 from .kaplan_meier import evaluate_step, kaplan_meier
@@ -32,8 +34,13 @@ PREDICTIVE = (
     "median_fish_fano",
     "fano_activity_rho",
     "quiet_zero_fraction",
+    "fish_ipsi_sd",
+    "fish_ipsi_q10",
+    "fish_type_sd",
+    "fish_type_q10",
 )
 CHECKS = DISCREPANCIES + PREDICTIVE
+MIN_FISH_EVENTS = 20  # fish with fewer events are left out of the per-fish fractions
 FANO_POSITIONS = (np.arange(50) + 0.5) / 50  # where the fish's sorted Fano factors are compared, whatever their number
 N_ACTIVITY_BINS = 10  # fish split by activity (mean events per trial) for the Fano and empty trials against it
 
@@ -56,6 +63,26 @@ def fish_activity(dataset: PointProcessDataset, min_trials: int = 3) -> pd.DataF
 def fish_fano_factors(dataset: PointProcessDataset, min_trials: int = 3) -> np.ndarray:
     """fish_activity's Fano factors, sorted."""
     return np.sort(fish_activity(dataset, min_trials)["fano"].to_numpy())
+
+
+def fish_fraction_summary(dataset: PointProcessDataset) -> Dict[str, float]:
+    """
+    SD and 10th percentile across fish (with MIN_FISH_EVENTS events or more) of each fish's fraction of ipsi among its
+    sided events and, for a dataset of every bout and its type, of its bouts of the type; NaN where there is none.
+    """
+    side, selected, fish = np.asarray(dataset.marks.get("laterality", [])), dataset.marks.get("selected"), dataset.event_fish_idx
+
+    def spread(events: np.ndarray, hits: np.ndarray) -> Tuple[float, float]:
+        n = np.bincount(fish[events], minlength=dataset.num_fish)
+        kept = n >= MIN_FISH_EVENTS
+        fraction = (np.bincount(fish[events], hits[events], minlength=dataset.num_fish) / np.maximum(n, 1))[kept]
+        return (float(np.std(fraction)), float(np.percentile(fraction, 10))) if kept.sum() > 2 else (np.nan, np.nan)
+
+    sided = np.isin(side, [int(Laterality.IPSILATERAL), int(Laterality.CONTRALATERAL)]) if len(side) else np.zeros(len(fish), bool)
+    ipsi = spread(sided, (side == int(Laterality.IPSILATERAL)).astype(float)) if sided.any() else (np.nan, np.nan)
+    typed = selected is not None and not np.all(selected)
+    types = spread(np.ones(len(fish), bool), np.asarray(selected, float)) if typed else (np.nan, np.nan)
+    return dict(zip(["fish_ipsi_sd", "fish_ipsi_q10", "fish_type_sd", "fish_type_q10"], [*ipsi, *types]))
 
 
 def by_activity(fish: pd.DataFrame) -> Dict[str, np.ndarray]:
@@ -153,9 +180,9 @@ def check_summary(
     alpha = (100.0 - ci) / 2.0
     records, observed_p, replicate_p = [], [], []
     for name in CHECKS:
-        values = np.asarray([r[name] for r in replicates], dtype=float)
+        values = np.asarray([r.get(name, np.nan) for r in replicates], dtype=float)
         finite = values[np.isfinite(values)]
-        value = float(observed[name])
+        value = float(observed.get(name, np.nan))
         if not len(finite) or not np.isfinite(value):
             continue
         upper = name in DISCREPANCIES
@@ -267,6 +294,7 @@ class GOFMixin:
             "fish_fano": np.quantile(fanos, FANO_POSITIONS) if len(fanos) else np.full(len(FANO_POSITIONS), np.nan),
             "fano_activity_rho": float(spearmanr(fish["mean"], fish["fano"])[0]) if len(fish) > 2 else np.nan,
             "quiet_zero_fraction": float(activity_bins["zero"][0]),
+            **fish_fraction_summary(dataset),
             "by_activity": activity_bins,
             "n_exact": int(np.sum(~censored)),
             "n_censored": int(np.sum(censored)),
@@ -373,7 +401,7 @@ class GOFMixin:
             "replicates": replicates,
             "summary": summary,
             "omnibus_p": omnibus_p,
-            "bootstrap_statistics": pd.DataFrame([{name: r[name] for name in CHECKS} for r in replicates]),
+            "bootstrap_statistics": pd.DataFrame([{name: r.get(name, np.nan) for name in CHECKS} for r in replicates]),
             "n_requested": int(n_boot),
             "n_successful": len(replicates),
             "n_failed": len(errors),

@@ -42,6 +42,10 @@ CHECK_LABELS = {
     "median_fish_fano": "Median Fano$_{trial}$",
     "fano_activity_rho": "Fano–activity ρ",
     "quiet_zero_fraction": "Empty trials, quietest",
+    "fish_ipsi_sd": "Per-fish ipsi fraction, SD",
+    "fish_ipsi_q10": "Per-fish ipsi fraction, 10th pct",
+    "fish_type_sd": "Per-fish type fraction, SD",
+    "fish_type_q10": "Per-fish type fraction, 10th pct",
 }
 
 

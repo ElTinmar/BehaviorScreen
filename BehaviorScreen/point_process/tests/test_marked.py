@@ -181,3 +181,13 @@ def test_a_subtype_of_the_type_builds_up_as_it_does() -> None:
         assert got[name] == pytest.approx(BURSTS[name], abs=tolerance), name
     bursts = dataset.select(subtype=1).time_trial_histogram_hz.sum()
     assert fitted.compute_expected_rate(dataset, side=1, mark="subtype").sum() == pytest.approx(bursts, rel=0.1)
+
+
+def test_per_fish_fractions_are_summarized_only_for_the_marks_a_dataset_has() -> None:
+    from BehaviorScreen.point_process.gof import fish_fraction_summary
+    truth, dataset = simulated(np.random.default_rng(4), 30)
+    summary = fish_fraction_summary(dataset)
+    assert all(np.isfinite(v) for v in summary.values())
+    assert 0 < summary["fish_type_q10"] < 1 and 0 < summary["fish_ipsi_sd"] < 0.5
+    turns_only = dataset.select(laterality=[IPSI, CONTRA])
+    assert np.isnan(fish_fraction_summary(turns_only)["fish_type_sd"]) and np.isfinite(fish_fraction_summary(turns_only)["fish_ipsi_sd"])

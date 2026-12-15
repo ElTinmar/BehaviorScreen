@@ -4,8 +4,11 @@ gives the probability it is ipsi, lambda_ipsi / (lambda_ipsi + lambda_contra)
 (the fish gain cancels; for escapes, the constant share set by D; with
 fish side preferences, its average over them). The
 observed ipsi fraction is compared with it by time, by trial and by fish;
-the fish panel tests whether the fish differ in side bias more than the
-model allows (one D, or D with the fitted spread of side preferences).
+the fish panels test whether the fish differ in side bias more than the
+model allows (one D, or D with the fitted spread of side preferences), and
+whether the fish's fractions are spread the way the model's are: their
+sorted values against those of fish drawn from the model with the same
+events (a side preference per fish, then each event's side).
 A model of every bout and its type (marked_process) gets the same for the
 share of bouts that are turns, and with a subtype, for the share of the bouts of the type that are of it.
 """
@@ -14,10 +17,14 @@ from typing import Dict, Optional, Tuple
 import matplotlib.pyplot as plt
 import numpy as np
 from scipy import stats
+from scipy.special import expit, logit
 
 from .dataset import PointProcessDataset
 from .point_process import PointProcess
+from .gof import MIN_FISH_EVENTS
 from .sided_process import CONTRA, IPSI, sided_base, type_name
+
+N_FISH_DRAWS = 200
 
 
 def side_events(dataset: PointProcessDataset, model: PointProcess) -> Dict[str, np.ndarray]:
@@ -50,6 +57,42 @@ def fish_count_variance(ev: Dict[str, np.ndarray], base: PointProcess, n_fish: i
     per_fish = lambda x: np.stack([np.bincount(ev["fish"], column, minlength=n_fish) for column in x.T], axis=1)
     expected = per_fish(q)
     return per_fish(q * (1 - q)) @ w + expected**2 @ w - (expected @ w) ** 2
+
+
+def fish_fraction_draws(
+    ev: Dict[str, np.ndarray], base: PointProcess, n_fish: int, rng: np.random.Generator, at_nodes: str = "ipsi_at_nodes",
+) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    The sorted fractions of ev's kind of the fish with MIN_FISH_EVENTS events or more, and the same for N_FISH_DRAWS
+    draws from the model given the fish's events (draws x fish): a fish effect u_f ~ N(0, s^2) on the log odds per
+    fish (its centre and spread read off the model's quadrature nodes), then each event's kind.
+    """
+    q, w = getattr(base, at_nodes)(ev["time"], ev["trial"]) if hasattr(base, at_nodes) else (ev["p_ipsi"][:, None], np.ones(1))
+    log_odds = logit(np.clip(q, 1e-12, 1 - 1e-12))
+    centre = log_odds @ (w / w.sum())
+    spread = np.sqrt(((log_odds - centre[:, None]) ** 2) @ (w / w.sum()))
+    n = np.bincount(ev["fish"], minlength=n_fish)
+    kept = n >= MIN_FISH_EVENTS
+    fraction = lambda hits: np.sort((np.bincount(ev["fish"], hits, minlength=n_fish) / np.maximum(n, 1))[kept])
+    draws = [fraction(rng.random(len(centre)) < expit(centre + spread * rng.standard_normal(n_fish)[ev["fish"]])) for _ in range(N_FISH_DRAWS)]
+    return fraction(ev["is_ipsi"]), np.array(draws)
+
+
+def _plot_fish_qq(ax: plt.Axes, observed: np.ndarray, draws: np.ndarray, what: str) -> None:
+    """Sorted observed fractions against the model's (median order statistics, 95% band); p of the largest gap among the draws'."""
+    if not len(observed):
+        ax.set_title(f"Per-fish {what} fractions: no fish with ≥ {MIN_FISH_EVENTS} events")
+        return
+    median = np.median(draws, axis=0)
+    lower, upper = np.percentile(draws, [2.5, 97.5], axis=0)
+    gap = lambda sorted_fractions: np.max(np.abs(sorted_fractions - median), axis=-1)
+    p = (1 + np.sum(gap(draws) >= gap(observed))) / (len(draws) + 1)
+    ax.fill_between(median, lower, upper, color="crimson", alpha=0.15, lw=0, label="model (95% band)")
+    ax.plot([0, 1], [0, 1], color="crimson", ls="--", lw=1)
+    ax.plot(median, observed, "o", color="black", ms=3, alpha=0.6, label="observed")
+    ax.set(xlim=(0, 1), ylim=(0, 1), xlabel=f"model's {what} fraction (sorted fish)", ylabel=f"observed {what} fraction (sorted fish)")
+    ax.set_title(f"Per-fish {what} fractions ({len(observed)} fish, ≥ {MIN_FISH_EVENTS} events): p = {p:.3g}")
+    ax.legend(fontsize=8, frameon=False, loc="upper left")
 
 
 def type_model(model: PointProcess) -> Optional[PointProcess]:
@@ -131,17 +174,23 @@ def plot_side_diagnostics(dataset: PointProcessDataset, model: PointProcess, n_t
     """The side calibration of a sided model and, for a model of every bout and its type, that of the type."""
     sided, types, subtypes = sided_base(model) is not None, type_events(dataset, model), subtype_events(dataset, model)
     rows = int(sided) + int(types is not None) + int(subtypes is not None)
-    fig, axes = plt.subplots(rows, 3, figsize=(16, 4.6 * rows), layout="constrained", squeeze=False)
+    fig, axes = plt.subplots(rows, 4, figsize=(21, 4.6 * rows), layout="constrained", squeeze=False)
+    rng = np.random.default_rng(0)
+
+    def fish_panels(row: np.ndarray, ev: Dict[str, np.ndarray], base: PointProcess, what: str, at_nodes: str = "ipsi_at_nodes") -> None:
+        _plot_fish(row[2], ev, fish_count_variance(ev, base, dataset.num_fish, at_nodes), dataset.num_fish, what)
+        _plot_fish_qq(row[3], *fish_fraction_draws(ev, base, dataset.num_fish, rng, at_nodes), what)
+
     if sided:
         ev = plot_time_and_trial_calibration(*axes[0, :2], dataset, model, n_time_bins)
-        _plot_fish(axes[0, 2], ev, fish_count_variance(ev, sided_base(model), dataset.num_fish), dataset.num_fish, "ipsi")
+        fish_panels(axes[0], ev, sided_base(model), "ipsi")
     if types is not None:
         name, row = type_name(model), axes[int(sided)]
         plot_time_and_trial_calibration(*row[:2], dataset, model, n_time_bins, types, name)
-        _plot_fish(row[2], types, fish_count_variance(types, type_model(model), dataset.num_fish, "type_at_nodes"), dataset.num_fish, name)
+        fish_panels(row, types, type_model(model), name, "type_at_nodes")
     if subtypes is not None:
         plot_time_and_trial_calibration(*axes[-1, :2], dataset, model, n_time_bins, subtypes, f"{subtypes['name']} (of {type_name(model)})")
-        _plot_fish(axes[-1, 2], subtypes, fish_count_variance(subtypes, type_model(model), dataset.num_fish), dataset.num_fish, subtypes["name"])
+        fish_panels(axes[-1], subtypes, type_model(model), subtypes["name"])
     question = (f"is each bout's type ({type_name(model)} or not)" + (", and each one's side," if sided else "")
                 + (f", and each one's {subtypes['name']} or not," if subtypes is not None else "")) if types is not None else "is each event's side"
     fig.suptitle(f"{model.name}: {question} as likely as the model says?", fontsize=11)
