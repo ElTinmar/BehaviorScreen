@@ -18,7 +18,8 @@ The side log odds take the place of the sided processes' log(lambda_ipsi / lambd
 only: SideFrailty shifts them per fish, and the sides' plots and diagnostics read them as for those.
 TurnSideFrailty shifts the turn log odds per fish as well: fish differ in how often their bouts are turns.
 TypedRenewalProcess: the same with a type without sides (e.g. forward swims), TypeFrailty its fish gain
-and fish effect on the type. MarkedPoissonProcess, TypedPoissonProcess: the same without the recovery.
+and fish effect on the type. A subtype takes the place of the side: whether a bout of the type is also of
+some of its categories (mark "subtype", e.g. the burst swims among the forward swims), with its own log odds. MarkedPoissonProcess, TypedPoissonProcess: the same without the recovery.
 """
 from dataclasses import replace
 from typing import List, Optional, Tuple, Union
@@ -65,7 +66,7 @@ class LogOdds:
         )
 
     @staticmethod
-    def settling_step() -> RateKernel:
+    def settling_step(tau_init: float = 0.1) -> RateKernel:
         """
         z_inf + alpha m - A e^(alpha_A m) e^(-t / tau): the lasting log odds z_inf, reached from z_inf - A at onset
         with time constant tau (A: how far the bouts started before the stimulus acted fall short of it).
@@ -77,7 +78,7 @@ class LogOdds:
 
         return RateKernel(
             name="SettlingStep", func=_func, param_names=["z_inf", "alpha", "A", "alpha_A", "tau"],
-            initial_guesses=[0.0, 0.0, 1.0, 0.0, 0.1],
+            initial_guesses=[0.0, 0.0, 1.0, 0.0, tau_init],
             bounds=[(-10.0, 10.0), (-1.0, 1.0), (-10.0, 10.0), (-1.0, 1.0), (0.01, 20.0)],
             latex_formula=r"$z = z_\infty + \alpha m - A e^{\alpha_A m} e^{-t/\tau}$",
         )
@@ -86,18 +87,20 @@ class LogOdds:
 class BoutTypes:
     """
     Which bout a fish does: of the type (name, e.g. turn) with log odds z_type(t, m) and, if side, ipsi
-    among those with log odds z_side(t, m). Its methods take the parameters of the rate kernel first
-    (offset of them), then its own.
+    among those with log odds z_side(t, m); with subtype (its name), side is instead the log odds that a bout
+    of the type is of the subtype (mark subtype): the methods named for the side serve both. Its methods take
+    the parameters of the rate kernel first (offset of them), then its own.
     """
 
-    def __init__(self, kind: RateKernel, side: Optional[RateKernel], offset: int, name: str = "turn") -> None:
-        self.kind, self.side, self.offset, self.name = kind, side, offset, name
+    def __init__(self, kind: RateKernel, side: Optional[RateKernel], offset: int, name: str = "turn", subtype: Optional[str] = None) -> None:
+        self.kind, self.side, self.offset, self.name, self.subtype = kind, side, offset, name, subtype
         sides = [] if side is None else [side]
-        self.param_names = [f"{name}_{n}" for n in kind.param_names] + [f"side_{n}" for k in sides for n in k.param_names]
+        second = subtype or "side"
+        self.param_names = [f"{name}_{n}" for n in kind.param_names] + [f"{second}_{n}" for k in sides for n in k.param_names]
         self.initial_guesses = list(kind.initial_guesses) + [g for k in sides for g in k.initial_guesses]
         self.bounds = list(kind.bounds) + [b for k in sides for b in k.bounds]
         rhs = lambda k: k.latex_formula.strip("$").split("=", 1)[-1].strip()
-        self.latex_formula = rf"P_{{{name}}} = \sigma({rhs(kind)})" + ("" if side is None else rf",\ P_{{ipsi | {name}}} = \sigma({rhs(side)})")
+        self.latex_formula = rf"P_{{{name}}} = \sigma({rhs(kind)})" + ("" if side is None else rf",\ P_{{{subtype or 'ipsi'} | {name}}} = \sigma({rhs(side)})")
         self.params_: Optional[List[float]] = None
 
     def set_params(self, params: List[float]) -> None:
@@ -108,10 +111,10 @@ class BoutTypes:
         n = self.offset + len(self.kind.param_names)
         return list(params[self.offset : n]), list(params[n : self.offset + len(self.param_names)])
 
-    @staticmethod
-    def kinds(dataset: PointProcessDataset) -> Tuple[np.ndarray, np.ndarray]:
-        """Per event: whether it is of the type (selected), whether it is ipsi."""
-        return dataset.cached("bout_types", lambda: (np.asarray(dataset.marks["selected"], bool), np.asarray(dataset.marks["laterality"]) == IPSI))
+    def kinds(self, dataset: PointProcessDataset) -> Tuple[np.ndarray, np.ndarray]:
+        """Per event: whether it is of the type (selected), whether it is ipsi (or of the subtype)."""
+        second = lambda: np.asarray(dataset.marks["subtype"], bool) if self.subtype else np.asarray(dataset.marks["laterality"]) == IPSI
+        return dataset.cached(("bout_types", self.subtype), lambda: (np.asarray(dataset.marks["selected"], bool), second()))
 
     def log_likelihood(self, dataset: PointProcessDataset, params: List[float]) -> float:
         """Log probability of every bout's type, and of the side of those of the type."""
@@ -159,7 +162,7 @@ class BoutTypes:
         return expit(self.kind.evaluate(t, trial, self._split(self.params_)[0]))
 
     def ipsi_probability(self, t: np.ndarray, trial: np.ndarray) -> np.ndarray:
-        """Probability that a bout of the type at (t, trial) is ipsi."""
+        """Probability that a bout of the type at (t, trial) is ipsi (or of the subtype)."""
         return expit(self.side.evaluate(t, trial, self._split(self.params_)[1]))
 
     def draw(self, times: np.ndarray, t_idx: int, rng: np.random.Generator, side_shift: float, type_shift: float) -> dict:
@@ -169,7 +172,16 @@ class BoutTypes:
         if self.side is None:
             return {"selected": selected, "laterality": np.full(len(times), NONDIRECTIONAL)}
         ipsi = rng.random(len(times)) < expit(logit(self.ipsi_probability(times, trial)) + side_shift)
+        if self.subtype:
+            return {"selected": selected, "laterality": np.full(len(times), NONDIRECTIONAL), "subtype": selected & ipsi}
         return {"selected": selected, "laterality": np.where(selected, np.where(ipsi, IPSI, CONTRA), NONDIRECTIONAL)}
+
+
+def subtype_name(model: PointProcess) -> Optional[str]:
+    """The subtype of a model of every bout and its type, or of the one under it (None without one)."""
+    while not hasattr(model, "types"):
+        model = model.base_process
+    return model.types.subtype
 
 
 def with_types(kernel: RateKernel, types: BoutTypes) -> RateKernel:
@@ -186,13 +198,17 @@ def with_types(kernel: RateKernel, types: BoutTypes) -> RateKernel:
 
 
 def type_rate(types: BoutTypes, total: np.ndarray, dataset: PointProcessDataset, side: Optional[int], mark: str) -> np.ndarray:
-    """Rate of one kind of bout out of total (trial x time bin): by side (mark laterality: type_share), or of the type or not (mark selected)."""
+    """
+    Rate of one kind of bout out of total (trial x time bin): by side (mark laterality: type_share), of the type
+    or not (mark selected), of the subtype or not (mark subtype).
+    """
     if side is None:
         return total
     t, m = dataset.t_centers[None, :], np.arange(dataset.num_trials)[:, None]
     p_type = types.type_probability(t, m)
-    if mark == "selected":
-        return total * (p_type if side else 1 - p_type)
+    if mark != "laterality":
+        p = p_type * types.ipsi_probability(t, m) if mark == "subtype" else p_type
+        return total * (p if side else 1 - p)
     return total * type_share(p_type, types.ipsi_probability(t, m), side)
 
 
@@ -276,13 +292,18 @@ class MarkedRenewalProcess(_Typed, SidedRenewalProcess):
 
 
 class TypedRenewalProcess(_Typed, GroundRenewalProcess):
-    """lambda(t, m) = rho(t - last bout) * kernel(t, m) for every bout, each one of the type (type_name) with probability sigmoid(z(t, m))."""
+    """
+    lambda(t, m) = rho(t - last bout) * kernel(t, m) for every bout, each one of the type (type_name) with probability
+    sigmoid(z(t, m)); subtype (name, log odds): a bout of the type also of the subtype with probability sigmoid(z_sub(t, m)).
+    """
 
     def __init__(
         self, kernel: RateKernel, kind: RateKernel, renewal_kernel: RenewalKernel, type_name: str, integration_dt: float = 0.02, gain_on_drive: bool = False,
+        subtype: Optional[Tuple[str, RateKernel]] = None,
     ) -> None:
-        self._build(kernel, BoutTypes(kind, None, len(kernel.param_names), type_name), renewal_kernel, integration_dt, gain_on_drive)
-        self.name = f"TypedRenewal[{kernel.name}, history: {renewal_kernel.name}, {type_name}: {kind.name}]"
+        sub_name, sub = subtype or (None, None)
+        self._build(kernel, BoutTypes(kind, sub, len(kernel.param_names), type_name, sub_name), renewal_kernel, integration_dt, gain_on_drive)
+        self.name = f"TypedRenewal[{kernel.name}, history: {renewal_kernel.name}, {type_name}: {kind.name}" + ("" if sub is None else f", {sub_name}: {sub.name}") + "]"
         self.latex_formula = self.latex_with_gain("")
 
 
@@ -458,17 +479,18 @@ class TypeFrailty(_TypeEffect, Frailty):
 
 
 class TypeView(SideView):
-    """The bouts of a model of every bout that are of its type (selected) or not, with what the rate plots read."""
+    """The bouts of a model of every bout that are of its type (mark selected) or of its subtype (mark subtype), or not, with what the rate plots read."""
 
-    def __init__(self, model: PointProcess, selected: bool, template: Optional[PointProcessDataset] = None) -> None:
+    def __init__(self, model: PointProcess, selected: bool, template: Optional[PointProcessDataset] = None, mark: str = "selected") -> None:
         super().__init__(model, int(selected), template)
-        self.name = f"{model.name} ({type_name(model) if selected else 'other'})"
+        self.mark = mark
+        self.name = f"{model.name} ({(type_name(model) if mark == 'selected' else subtype_name(model)) if selected else 'other'})"
 
     def compute_expected_rate(self, dataset: PointProcessDataset) -> np.ndarray:
-        return self.model.compute_expected_rate(self._both_sides(dataset), side=self.side, mark="selected")
+        return self.model.compute_expected_rate(self._both_sides(dataset), side=self.side, mark=self.mark)
 
     def conditional_rate(self, dataset: PointProcessDataset) -> Optional[np.ndarray]:
         return None
 
     def simulated_rate(self, dataset: PointProcessDataset, gains: Optional[np.ndarray] = None) -> np.ndarray:
-        return self.model.simulated_rate(self._both_sides(dataset), side=self.side, gains=gains, mark="selected")
+        return self.model.simulated_rate(self._both_sides(dataset), side=self.side, gains=gains, mark=self.mark)

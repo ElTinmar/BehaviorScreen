@@ -27,7 +27,7 @@ from BehaviorScreen.point_process.frailty_analysis import (
 from BehaviorScreen.point_process.inference import ModelComparator
 from BehaviorScreen.point_process.io import save_csv, save_fig
 from BehaviorScreen.point_process.point_process import PointProcess
-from BehaviorScreen.point_process.marked_process import TypeView
+from BehaviorScreen.point_process.marked_process import TypeView, subtype_name
 from BehaviorScreen.point_process.side_diagnostics import plot_side_diagnostics, type_model
 from BehaviorScreen.point_process.sided_process import CONTRA, IPSI, NONDIRECTIONAL, SIDE_NAMES, SideView, sided_base, type_name
 
@@ -353,11 +353,15 @@ def plot_sides(dataset: PointProcessDataset, model: PointProcess, model_dir: Pat
 
 
 def plot_types(dataset: PointProcessDataset, model: PointProcess, model_dir: Path) -> None:
-    """The rate surfaces of the bouts of a typed model's type and of the others against the fitted rates; the type's calibration by time, trial and fish."""
+    """The rate surfaces of the bouts of a typed model's type, of the others and of its subtype against the fitted rates; their calibration by time, trial and fish."""
     for selected, name in [(True, type_name(model)), (False, "other")]:
         events = replace(dataset.select(selected=int(selected)), category_label=name)
         fig, _ = ModelPlotter.plot_histogram(dataset=events, model=TypeView(model, selected, dataset))
         save_fig(fig, model_dir, f"histogram_surface_{name}")
+    if (subtype := subtype_name(model)) is not None:
+        events = replace(dataset.select(subtype=1), category_label=subtype)
+        fig, _ = ModelPlotter.plot_histogram(dataset=events, model=TypeView(model, True, dataset, mark="subtype"))
+        save_fig(fig, model_dir, f"histogram_surface_{subtype}")
     save_fig(plot_side_diagnostics(dataset, model), model_dir, "type_diagnostics")
 
 

@@ -202,7 +202,8 @@ def omr_forward_models() -> List[PointProcess]:
     stall ~0.1 s, then catch up) whose bouts are forward swims with lasting log odds z_inf, reached quickly from
     those of the bouts started before the grating (settling_step);
     without a fish effect, with a fish gain, a trial gain as well, fish that differ in how often they swim
-    forward, and the time of day. Last, rungs 1 and 3 without the recovery (bouts independent of each other).
+    forward, and the time of day. Then rungs 1 and 3 without the recovery (bouts independent of each other).
+    Last, rung 4 with the burst swims among the forward swims as a subtype: absent at onset, they build up over seconds.
     """
     bouts = lambda kernel=RateKernelFactory.onset_dip, kind=LogOdds.settling_step: TypedRenewalProcess(kernel(), kind(), RenewalKernelFactory.weibull_recovery(), "forward")
     independent = lambda: TypedPoissonProcess(RateKernelFactory.onset_dip(), LogOdds.settling_step(), "forward")
@@ -215,6 +216,8 @@ def omr_forward_models() -> List[PointProcess]:
         TypeFrailty(bouts(), trial_gain=True, time_of_day=True),
         independent(),
         gamma(independent(), trial_gain=True),
+        TypeFrailty(TypedRenewalProcess(RateKernelFactory.onset_dip(), LogOdds.settling_step(), RenewalKernelFactory.weibull_recovery(), "forward",
+                                        subtype=("BS", LogOdds.settling_step(tau_init=2.0))), trial_gain=True),
     ]
 
 
@@ -561,7 +564,7 @@ def get_model_config() -> Dict[str, dict]:
         "omr_lateral_bouts": experiment(dataset(LATERAL_TURNS, [IPSI, CONTRA], 9.0, epoch_name=gratings, all_bouts=True), lateral, null=lateral[0]),
         # every bout during forward gratings, and whether it is a forward swim
         "omr_forward_bouts": experiment(
-            dataset(FORWARD_SWIMS, NONDIRECTIONAL, 9.0, epoch_name="grating forward", all_bouts=True), forward, null=forward[0],
+            dataset(FORWARD_SWIMS, NONDIRECTIONAL, 9.0, epoch_name="grating forward", all_bouts=True, subtype="BS"), forward, null=forward[0],
         ),
         "okr": experiment(
             dataset(OKR_SWIMS, [IPSI, CONTRA], 9.0, stim=Stim.OKR), sided_models(flat, flat, renewal=True) + sided_hour_rungs(flat, flat),

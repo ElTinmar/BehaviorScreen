@@ -411,6 +411,10 @@
   "initial": 9740.646703168622,
   "moved": 9925.968950605376
  },
+ "GammaTypeMixedEffects+Trial[TypedRenewal[OnsetDip, history: WeibullRecovery, forward: SettlingStep, BS: SettlingStep]]": {
+  "initial": 13563.651053641202,
+  "moved": 14021.340571741572
+ },
  "GammaTypeMixedEffects+Trial[TypedRenewal[OnsetDip, history: WeibullRecovery, forward: SettlingStep]]": {
   "initial": 9740.646703168622,
   "moved": 9923.82304722539

@@ -160,3 +160,24 @@ def test_the_rates_predicted_from_each_fish_s_bouts_split_into_its_bout_types() 
     turns_only = SideFrailty(model(gain_on_drive=True), trial_gain=True)
     turns_only.set_params(wrapped.params_[:-1])
     assert np.all(wrapped.side_share_cv2(dataset, IPSI) > turns_only.side_share_cv2(dataset, IPSI))  # the turn propensity's spread too
+
+
+BURSTS = {**FORWARD, "BS_z_inf": -1.2, "BS_alpha": 0.0, "BS_A": 2.0, "BS_alpha_A": 0.0, "BS_tau": 2.0}
+
+
+def test_a_subtype_of_the_type_builds_up_as_it_does() -> None:
+    """The burst swims among the forward swims: absent at onset, building up over seconds."""
+    rng = np.random.default_rng(10)
+    truth = TypeFrailty(forward(subtype=("BS", LogOdds.settling_step(tau_init=2.0))))
+    truth.set_params(np.array([BURSTS[n] for n in truth.param_names]))
+    dataset = truth.simulate_dataset(design(rng, 40), rng)
+    assert not np.any(dataset.marks["subtype"] & ~dataset.marks["selected"])
+    fitted = TypeFrailty(forward(subtype=("BS", LogOdds.settling_step(tau_init=2.0))))
+    start = np.array(fitted.initial_guesses)
+    assert fitted.nll(start, dataset) == pytest.approx(fitted._nll(list(start), dataset), rel=1e-9)  # JAX = NumPy
+    fitted.fit(dataset)
+    got = dict(zip(fitted.param_names, fitted.params_))
+    for name, tolerance in {"forward_z_inf": 0.25, "s_forward": 0.15, "BS_z_inf": 0.25, "BS_A": 0.6, "BS_tau": 0.8}.items():
+        assert got[name] == pytest.approx(BURSTS[name], abs=tolerance), name
+    bursts = dataset.select(subtype=1).time_trial_histogram_hz.sum()
+    assert fitted.compute_expected_rate(dataset, side=1, mark="subtype").sum() == pytest.approx(bursts, rel=0.1)

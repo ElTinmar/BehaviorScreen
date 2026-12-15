@@ -7,7 +7,7 @@ observed ipsi fraction is compared with it by time, by trial and by fish;
 the fish panel tests whether the fish differ in side bias more than the
 model allows (one D, or D with the fitted spread of side preferences).
 A model of every bout and its type (marked_process) gets the same for the
-share of bouts that are turns, which no fish effect shifts.
+share of bouts that are turns, and with a subtype, for the share of the bouts of the type that are of it.
 """
 from typing import Dict, Optional, Tuple
 
@@ -70,6 +70,20 @@ def type_events(dataset: PointProcessDataset, model: PointProcess) -> Optional[D
             "is_ipsi": np.asarray(dataset.marks["selected"], float), "p_ipsi": types.type_probability(t, m)}
 
 
+def subtype_events(dataset: PointProcessDataset, model: PointProcess) -> Optional[Dict[str, np.ndarray]]:
+    """type_events for every bout of the type being of its subtype (marked_process), and its name; None for a model without one."""
+    while not hasattr(model, "types"):
+        if not hasattr(model, "base_process"):
+            return None
+        model = model.base_process
+    if model.types.subtype is None:
+        return None
+    events = dataset.select(selected=1)
+    t, m = events.event_times, events.event_trials_idx
+    return {"time": t, "trial": m, "fish": events.event_fish_idx, "name": model.types.subtype,
+            "is_ipsi": np.asarray(events.marks["subtype"], float), "p_ipsi": model.types.ipsi_probability(t, m)}
+
+
 def _plot_calibration(ax: plt.Axes, x: np.ndarray, ev: Dict[str, np.ndarray], groups: np.ndarray, xlabel: str, what: str = "ipsi") -> None:
     n, observed, expected, var = _binned(groups, len(x), ev)
     shown = n > 0
@@ -92,7 +106,7 @@ def plot_time_and_trial_calibration(
     edges = np.linspace(0, dataset.duration_s, n_time_bins + 1)
     _plot_calibration(ax_time, (edges[:-1] + edges[1:]) / 2, ev,
                       np.clip(np.digitize(ev["time"], edges) - 1, 0, n_time_bins - 1), "Time in trial (s)", what)
-    label = "Side" if what == "ipsi" else what.capitalize()
+    label = "Side" if what == "ipsi" else what[:1].upper() + what[1:]
     ax_time.set(title=f"{label} calibration by time", xlim=(0, dataset.duration_s))
     _plot_calibration(ax_trial, np.arange(dataset.num_trials), ev, ev["trial"], "Trial", what)
     ax_trial.set(title=f"{label} calibration by trial", xlim=(-0.5, dataset.num_trials - 0.5), ylabel="")  # beside ax_time: same y
@@ -115,16 +129,20 @@ def _plot_fish(ax: plt.Axes, ev: Dict[str, np.ndarray], var: np.ndarray, n_fish:
 
 def plot_side_diagnostics(dataset: PointProcessDataset, model: PointProcess, n_time_bins: int = 30) -> plt.Figure:
     """The side calibration of a sided model and, for a model of every bout and its type, that of the type."""
-    sided, types = sided_base(model) is not None, type_events(dataset, model)
-    rows = int(sided) + int(types is not None)
+    sided, types, subtypes = sided_base(model) is not None, type_events(dataset, model), subtype_events(dataset, model)
+    rows = int(sided) + int(types is not None) + int(subtypes is not None)
     fig, axes = plt.subplots(rows, 3, figsize=(16, 4.6 * rows), layout="constrained", squeeze=False)
     if sided:
         ev = plot_time_and_trial_calibration(*axes[0, :2], dataset, model, n_time_bins)
         _plot_fish(axes[0, 2], ev, fish_count_variance(ev, sided_base(model), dataset.num_fish), dataset.num_fish, "ipsi")
     if types is not None:
-        name = type_name(model)
-        plot_time_and_trial_calibration(*axes[-1, :2], dataset, model, n_time_bins, types, name)
-        _plot_fish(axes[-1, 2], types, fish_count_variance(types, type_model(model), dataset.num_fish, "type_at_nodes"), dataset.num_fish, name)
-    question = (f"is each bout's type ({type_name(model)} or not)" + (", and each one's side," if sided else "")) if types is not None else "is each event's side"
+        name, row = type_name(model), axes[int(sided)]
+        plot_time_and_trial_calibration(*row[:2], dataset, model, n_time_bins, types, name)
+        _plot_fish(row[2], types, fish_count_variance(types, type_model(model), dataset.num_fish, "type_at_nodes"), dataset.num_fish, name)
+    if subtypes is not None:
+        plot_time_and_trial_calibration(*axes[-1, :2], dataset, model, n_time_bins, subtypes, f"{subtypes['name']} (of {type_name(model)})")
+        _plot_fish(axes[-1, 2], subtypes, fish_count_variance(subtypes, type_model(model), dataset.num_fish), dataset.num_fish, subtypes["name"])
+    question = (f"is each bout's type ({type_name(model)} or not)" + (", and each one's side," if sided else "")
+                + (f", and each one's {subtypes['name']} or not," if subtypes is not None else "")) if types is not None else "is each event's side"
     fig.suptitle(f"{model.name}: {question} as likely as the model says?", fontsize=11)
     return fig
