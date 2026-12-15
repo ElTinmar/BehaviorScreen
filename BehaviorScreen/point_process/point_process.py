@@ -1,6 +1,6 @@
 """PointProcess: parameters, likelihood interface, compensator and simulation."""
 from dataclasses import dataclass, field
-from typing import Any, Callable, ClassVar, Dict, List, Optional, Tuple
+from typing import Any, Callable, ClassVar, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -175,27 +175,29 @@ class PointProcess(InferenceMixin, GOFMixin, DiagnosticsMixin):
 
     def simulated_rate(
         self, dataset: PointProcessDataset, side: Optional[int] = None, n_fish: int = 3000, seed: int = 0, gains: Optional[np.ndarray] = None,
-        mark: str = "laterality",
+        mark: str = "laterality", criteria: Optional[Dict[str, Union[int, Sequence[int]]]] = None,
     ) -> np.ndarray:
         """
         Event rate (Hz, trial x time bin) the model produces on dataset's design, the
         mean of enough simulations of it for about n_fish simulated fish (at least 3),
-        of all events or of those whose mark (laterality: one side's) is side.
+        of all events or of those whose mark (laterality: one side's) is side, or that match criteria (dataset.matches).
         The rate of models whose intensity depends on each fish's own bouts: rates
         computed from the observed bouts at the mean gain overshoot, a quiet fish being
-        rested most of the time. gains: each fish's (own_gains), instead of drawn. Cached for the last call's arguments.
+        rested most of the time. gains: each fish's (own_gains), instead of drawn. The simulations are cached for the
+        last call's other arguments, so that the rates of several selections come from the same ones.
         """
         key = (id(dataset), dataset.num_fish, len(dataset.event_times), tuple(self.params_), n_fish, seed, None if gains is None else tuple(gains))
         if getattr(self, "_simulated_rates", (None,))[0] != key:
             rng = np.random.default_rng(seed)
             sims = [self.simulate_dataset(dataset, rng, gains=gains) for _ in range(max(3, -(-n_fish // dataset.num_fish)))]
-            selections = [(name, int(v)) for name, values in sims[0].marks.items() for v in np.unique(values)]
-            rates = {sel: np.mean([(x if sel is None else x.select(**{sel[0]: sel[1]})).time_trial_histogram_hz for x in sims], axis=0)
-                     for sel in [None, *selections]}
-            self._simulated_rates = (key, rates)
-        rates = self._simulated_rates[1]
-        selection = None if side is None else (mark, int(side))
-        return rates[selection] if selection in rates else np.zeros_like(rates[None])
+            self._simulated_rates = (key, sims, {})
+        _, sims, rates = self._simulated_rates
+        criteria = criteria or ({} if side is None else {mark: int(side)})
+        selection = tuple(sorted((name, tuple(np.atleast_1d(values).tolist())) for name, values in criteria.items()))
+        if selection not in rates:
+            rates[selection] = np.mean([x.select(**criteria).time_trial_histogram_hz if set(criteria) <= set(x.marks) else 0.0 * x.time_trial_histogram_hz
+                                        for x in sims], axis=0)
+        return rates[selection]
 
     def cumulative_integrated_intensity(self, t_events: np.ndarray, trial: float) -> np.ndarray:
         raise NotImplementedError

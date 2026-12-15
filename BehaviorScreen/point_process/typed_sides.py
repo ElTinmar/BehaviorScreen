@@ -25,7 +25,7 @@ from .kernel_shapes import peak_normalized_pulse
 from .point_process import PointProcess
 from .poisson_process import RateKernel, event_arrays
 from .renewal_process import RenewalKernel, RenewalProcess
-from .sided_process import CONTRA, IPSI, NONDIRECTIONAL, GroundRenewalProcess
+from .sided_process import CONTRA, IPSI, NONDIRECTIONAL, SIDE_NAMES, GroundRenewalProcess, SideView
 
 NO_CATEGORY = -1  # the category of a simulated bout of no type
 MEMORY_GUESSES, MEMORY_BOUNDS = [1.0, 0.22], [(-5.0, 10.0), (0.05, 2.0)]
@@ -272,3 +272,27 @@ class TypedSidesFrailty(Frailty):
     def simulate_stream(self, dataset: PointProcessDataset, t_idx: int, draw: Tuple[float, Dict[str, float]], rng: np.random.Generator, **history: np.ndarray) -> Tuple[np.ndarray, dict]:
         gain, shifts = draw
         return super().simulate_stream(dataset, t_idx, gain, rng, shifts=shifts, **history)
+
+
+def type_side_selections(types: Sequence[SidedType]) -> List[Tuple[str, Dict[str, Union[int, Tuple[int, ...]]]]]:
+    """Each type and side ("JT_ipsi", ...) and the bouts of no type ("other"), with the marks that select their bouts, observed or simulated."""
+    return [(f"{t.name}_{side_name}", {"category": t.categories, "laterality": side}) for t in types for side, side_name in SIDE_NAMES.items()] \
+        + [("other", {"selected": 0})]
+
+
+class TypedSideView(SideView):
+    """The bouts of a TypedSidesProcess model of one type and side, or of no type (type_side_selections), with what the rate plots read: simulated, as the marks depend on the bouts before (memory)."""
+
+    def __init__(self, model: PointProcess, label: str, criteria: Dict[str, Union[int, Tuple[int, ...]]], template: Optional[PointProcessDataset] = None) -> None:
+        super().__init__(model, NONDIRECTIONAL, template)
+        self.criteria, self.name = criteria, f"{model.name} ({label.replace('_', ' ')})"
+
+    @property
+    def uses_history(self) -> bool:
+        return True
+
+    def conditional_rate(self, dataset: PointProcessDataset) -> Optional[np.ndarray]:
+        return None
+
+    def simulated_rate(self, dataset: PointProcessDataset, gains: Optional[np.ndarray] = None) -> np.ndarray:
+        return self.model.simulated_rate(self._both_sides(dataset), gains=gains, criteria=self.criteria)

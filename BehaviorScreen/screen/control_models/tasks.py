@@ -29,6 +29,7 @@ from BehaviorScreen.point_process.inference import ModelComparator
 from BehaviorScreen.point_process.io import save_csv, save_fig
 from BehaviorScreen.point_process.point_process import PointProcess
 from BehaviorScreen.point_process.marked_process import TypeView, subtype_name
+from BehaviorScreen.point_process.typed_sides import TypedSideView, type_side_selections
 from BehaviorScreen.point_process.side_diagnostics import typed_sides_model, plot_typed_sides_diagnostics, plot_side_diagnostics, type_model
 from BehaviorScreen.point_process.sided_process import CONTRA, IPSI, NONDIRECTIONAL, SIDE_NAMES, SideView, sided_base, type_name
 
@@ -317,7 +318,7 @@ def plot_model(dataset: PointProcessDataset, model: PointProcess, out_dir: Path)
     elif type_model(model) is not None:
         plot_types(dataset, model, out_dir)
     elif typed_sides_model(model) is not None:
-        save_fig(plot_typed_sides_diagnostics(dataset, model), out_dir, "typed_sides_diagnostics")
+        plot_typed_sides(dataset, model, out_dir)
     plt.close("all")
 
 
@@ -421,6 +422,15 @@ def plot_sides(dataset: PointProcessDataset, model: PointProcess, model_dir: Pat
         fig, _ = ModelPlotter.plot_histogram(dataset=events, model=view)
         save_fig(fig, model_dir, f"histogram_surface_{side_name}")
     save_fig(plot_side_diagnostics(dataset, model), model_dir, "side_diagnostics")
+
+
+def plot_typed_sides(dataset: PointProcessDataset, model: PointProcess, model_dir: Path) -> None:
+    """The rate surfaces of each type and side of a TypedSidesProcess model, and of the bouts of no type, against simulated ones; their calibration by time, trial, phase and fish."""
+    for label, criteria in type_side_selections(typed_sides_model(model).typed_sides.types):
+        events = replace(dataset.select(**criteria), category_label=label.replace("_", " "))
+        fig, _ = ModelPlotter.plot_histogram(dataset=events, model=TypedSideView(model, label, criteria, dataset))
+        save_fig(fig, model_dir, f"histogram_surface_{label}")
+    save_fig(plot_typed_sides_diagnostics(dataset, model), model_dir, "typed_sides_diagnostics")
 
 
 def plot_types(dataset: PointProcessDataset, model: PointProcess, model_dir: Path) -> None:
