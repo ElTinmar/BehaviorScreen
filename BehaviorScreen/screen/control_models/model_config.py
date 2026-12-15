@@ -314,14 +314,20 @@ def survival_models(*kernels: Callable[[], object], sided: bool = False) -> List
     return models + [side_gamma(survival(kernels[-1]))] if sided else models
 
 
+Restriction = Dict[str, Union[float, Callable[[Dict[str, float]], float]]]
+
+
 def experiment(
     dataset_args: dict, models: List[PointProcess], events: str = "bouts", null: Optional[PointProcess] = None,
+    prune: Optional[Dict[str, Restriction]] = None,
 ) -> dict:
     """
     The null model describes the same data as the candidates: sided models also
     predict each event's side, so their null is the sided constant-rate model.
     It is the first rung of the ladder (models), unless a candidate already is it.
     null: another one, e.g. a candidate (a model of every bout and its type).
+    prune: restrictions of the best model the prune mode tries besides its trends across trials, by label:
+    parameters fixed at a value, or at a function of the fitted parameters.
     """
     if null is None:
         is_sided = sided_base(models[0]) is not None
@@ -337,6 +343,7 @@ def experiment(
         "dataset": dataset_args,
         "null_model": null,
         "models": models,
+        "prune": prune or {},
     }
 
 
@@ -555,7 +562,11 @@ def get_model_config() -> Dict[str, dict]:
         # every bout and its type: the onset changes how often fish swim and which bouts they do separately
         "phototaxis_bouts": experiment(
             dataset("RT", [IPSI, CONTRA], 24.0, stim=Stim.PHOTOTAXIS, trial_filters=PHOTOTAXIS_FILTER, all_bouts=True),
-            marked, null=marked[0],
+            marked, null=marked[0], prune={
+                "side pulse k = 1": {"side_k": 1.0}, "dip k = 1": {"k_dip": 1.0}, "no time of day": {"beta_hour": 0.0},
+                "linear rate trend": {"tau_m": 1000.0},
+                "engaged at start as in steady state": {"p_engaged_start": lambda f: f["p_engage"] / (f["p_engage"] + f["p_disengage"])},
+            },
         ),
         "omr_lateral": experiment(
             dataset(LATERAL_TURNS, [IPSI, CONTRA], 9.0, epoch_name=gratings),
@@ -563,16 +574,22 @@ def get_model_config() -> Dict[str, dict]:
             + sided_hour_rungs(RateKernelFactory.omr_lateral, RateKernelFactory.omr_lateral, renewal_ipsi=RateKernelFactory.omr_lateral_ipsi),
         ),
         # every bout during lateral gratings, whether it is a turn and to which side
-        "omr_lateral_bouts": experiment(dataset(LATERAL_TURNS, [IPSI, CONTRA], 9.0, epoch_name=gratings, all_bouts=True), lateral, null=lateral[0]),
+        "omr_lateral_bouts": experiment(
+            dataset(LATERAL_TURNS, [IPSI, CONTRA], 9.0, epoch_name=gratings, all_bouts=True), lateral, null=lateral[0],
+            prune={"side pulse k = 1": {"side_k": 1.0}, "dip k = 1": {"k_dip": 1.0}},
+        ),
         # every bout during forward gratings, and whether it is a forward swim
         "omr_forward_bouts": experiment(
             dataset(FORWARD_SWIMS, NONDIRECTIONAL, 9.0, epoch_name="grating forward", all_bouts=True, subtype="BS"), forward, null=forward[0],
+            prune={"dip k = 1": {"k_dip": 1.0}},
         ),
         "okr": experiment(
             dataset(OKR_SWIMS, [IPSI, CONTRA], 9.0, stim=Stim.OKR), sided_models(flat, flat, renewal=True) + sided_hour_rungs(flat, flat),
         ),
         # every bout during the pinwheel, whether it is a swim of OKR_SWIMS and to which side
-        "okr_bouts": experiment(dataset(OKR_SWIMS, [IPSI, CONTRA], 9.0, stim=Stim.OKR, all_bouts=True), rotation, null=rotation[0]),
+        "okr_bouts": experiment(
+            dataset(OKR_SWIMS, [IPSI, CONTRA], 9.0, stim=Stim.OKR, all_bouts=True), rotation, null=rotation[0], prune={"dip k = 1": {"k_dip": 1.0}},
+        ),
         "okr_conjugate_saccades": experiment(
             dataset("Conjugate", [IPSI, CONTRA], 9.0, stim=Stim.OKR), sided_models(flat, flat) + [side_gamma(sided(flat(), flat()), time_of_day=True)],
             events="saccades",

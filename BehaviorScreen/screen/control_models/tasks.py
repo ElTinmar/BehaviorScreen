@@ -1,4 +1,4 @@
-"""The run modes: dataset diagnostics, model fitting, plotting, trial trends, consolidation across experiments."""
+"""The run modes: dataset diagnostics, model fitting, plotting, pruning, consolidation across experiments."""
 import copy
 import hashlib
 import json
@@ -239,7 +239,7 @@ def run_plot_task(
 
 
 TREND_TERMS = ("alpha_A", "alpha_B", "alpha", "tau_m")  # longest first: side_alpha_A is side's alpha_A
-TREND_STARTS = 4
+PRUNE_STARTS = 4
 
 
 def trial_trends(model: PointProcess) -> Dict[str, List[str]]:
@@ -255,52 +255,55 @@ def trial_trends(model: PointProcess) -> Dict[str, List[str]]:
     return {part: names for part, names in groups.items() if any(not n.endswith("tau_m") for n in names)}
 
 
-def without_trends(model: PointProcess, fitted: Dict[str, float], names: List[str]) -> PointProcess:
-    """A copy of model starting at the fitted parameters, with the trends in names fixed at 0 (and tau_m at its fitted value)."""
+def restricted(model: PointProcess, fitted: Dict[str, float], fixed: Dict[str, float]) -> PointProcess:
+    """A copy of model starting at the fitted parameters, with those in fixed held at their values."""
     variant = copy.deepcopy(model)
     for i, name in enumerate(variant.param_names):
-        value = fitted[name] if name not in names or name.endswith("tau_m") else 0.0
-        variant.initial_guesses[i] = value
-        if name in names:
-            variant.bounds[i] = (value, value)
+        variant.initial_guesses[i] = fixed.get(name, fitted[name])
+        if name in fixed:
+            variant.bounds[i] = (fixed[name], fixed[name])
     return variant
 
 
-def run_trend_task(exp_name: str, config: dict, dataset: PointProcessDataset, output_root: Path, n_jobs: int = -1) -> None:
+def run_prune_task(exp_name: str, config: dict, dataset: PointProcessDataset, output_root: Path, n_jobs: int = -1) -> None:
     """
-    How much the trends across trials of the best model of a fit run matter: the model refitted as it is, then
-    without the trends of each part, then of all (TREND_STARTS starts each, the first at its fit); per variant, the
-    NLL lost against the refit as it is (per event too) and how far each other parameter moves, in its SE.
-    models/trial_trends.csv, models/trial_trends_parameters.csv.
+    Which parameters of the best model of a fit run it needs: the model refitted as it is, then without the trends
+    across trials of each part, then of all, then under each of the experiment's restrictions (config["prune"]),
+    PRUNE_STARTS starts each, the first at its fit; per variant, the NLL lost against the refit as it is (per event
+    too) and how far each other parameter moves, in its SE. models/pruning.csv, models/pruning_parameters.csv.
     """
-    print(f"\n=== Trends across trials of {exp_name} ===")
+    print(f"\n=== Pruning the best model of {exp_name} ===")
     model_dir = output_root / exp_name / "models"
     best = load_best_model(config, model_dir)
-    groups = trial_trends(best)
-    if not groups:
-        print(f"{best.name} has no trends across trials.")
-        return
     rung = [m.name for m in config["models"]].index(best.name)
     se = pd.read_csv(model_dir / rung_folder(rung, best) / "parameters.csv").set_index("parameter")["se_hessian"]
     fitted = dict(zip(best.param_names, best.params_))
-    variants = {"as fitted": [], **{f"no {part} trend": names for part, names in groups.items()},
-                "no trend": [n for names in groups.values() for n in names]}
+    trends = trial_trends(best)
+    without = lambda names: {n: fitted[n] if n.endswith("tau_m") else 0.0 for n in names}  # tau_m held: it no longer acts
+    variants: Dict[str, Dict[str, float]] = {"as fitted": {}, **{f"no {part} trend": without(names) for part, names in trends.items()}}
+    if trends:
+        variants["no trend"] = without([n for names in trends.values() for n in names])
+    for label, restriction in config["prune"].items():
+        if set(restriction) - set(fitted):
+            print(f"[{label}] skipped: {best.name} has no {sorted(set(restriction) - set(fitted))}")
+            continue
+        variants[label] = {n: float(v(fitted) if callable(v) else v) for n, v in restriction.items()}
     rows, values, reference = [], {"se": se}, None
-    for label, names in variants.items():
-        variant = without_trends(best, fitted, names)
-        variant.fit_multistart(dataset, n_starts=TREND_STARTS, n_jobs=n_jobs)
+    for label, fixed in variants.items():
+        variant = restricted(best, fitted, fixed)
+        variant.fit_multistart(dataset, n_starts=PRUNE_STARTS, n_jobs=n_jobs)
         refit, nll = pd.Series(dict(zip(variant.param_names, variant.params_))), float(variant.fit_result.fun)
         reference = (refit, nll) if reference is None else reference
-        shift = ((refit - reference[0]) / se).drop(names)
-        fixed = [n for n in names if not n.endswith("tau_m")]
+        shift = ((refit - reference[0]) / se).drop(list(fixed))
+        k = sum(1 for n, v in fixed.items() if v != fitted[n])  # one held at its fitted value (tau_m without trend) costs nothing
         lost = nll - reference[1]
-        rows.append({"variant": label, "fixed at 0": ", ".join(fixed), "k": len(fixed), "nll": nll, "delta_nll": lost,
-                     "delta_nll_per_event": lost / len(dataset.event_times), "delta_aic": 2 * lost - 2 * len(fixed),
+        rows.append({"variant": label, "fixed": ", ".join(f"{n} = {v:.4g}" for n, v in fixed.items()), "k": k, "nll": nll,
+                     "delta_nll": lost, "delta_nll_per_event": lost / len(dataset.event_times), "delta_aic": 2 * lost - 2 * k,
                      "largest shifts (SE)": ", ".join(f"{n} {shift[n]:+.1f}" for n in shift.abs().sort_values(ascending=False).index[:3])})
         values[label] = refit
-        print(f"[{label}] NLL {nll:.1f} (+{lost:.1f} for {len(fixed)} parameters); largest shifts: {rows[-1]['largest shifts (SE)']}")
-        save_csv(pd.DataFrame(rows), model_dir, "trial_trends")
-        save_csv(pd.DataFrame(values).rename_axis("parameter").reset_index(), model_dir, "trial_trends_parameters")
+        print(f"[{label}] NLL {nll:.1f} (+{lost:.1f} for {k} parameters); largest shifts: {rows[-1]['largest shifts (SE)']}")
+        save_csv(pd.DataFrame(rows), model_dir, "pruning")
+        save_csv(pd.DataFrame(values).rename_axis("parameter").reset_index(), model_dir, "pruning_parameters")
 
 
 def plot_model(dataset: PointProcessDataset, model: PointProcess, out_dir: Path) -> None:

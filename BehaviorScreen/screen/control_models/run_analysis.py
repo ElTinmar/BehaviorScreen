@@ -14,7 +14,7 @@ from BehaviorScreen.screen.control_models.tasks import (
     run_diagnostics_task,
     run_fit_task,
     run_plot_task,
-    run_trend_task,
+    run_prune_task,
 )
 from BehaviorScreen.screen.loader import BehavioralDataLoader
 from BehaviorScreen.screen.paths import CONTROL_FITS
@@ -77,9 +77,9 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Point-process analysis of one screen")
     parser.add_argument("--exp", help="Experiment key (e.g. prey_capture_ipsi); needed by fit and diagnostics.")
     parser.add_argument(
-        "--mode", choices=["diagnostics", "fit", "plot", "trends", "consolidate"], default="fit",
+        "--mode", choices=["diagnostics", "fit", "plot", "prune", "consolidate"], default="fit",
         help="plot: every rung's checks and plots from a finished fit run's parameters (in -o), without refitting it. "
-             "trends: the best model of a finished fit run refitted without its trends across trials.",
+             "prune: the best model of a finished fit run refitted without its trends across trials and under the experiment's restrictions.",
     )
     add_data_arguments(parser, required=True)
     parser.add_argument("-o", "--output-dir", type=Path, default=CONTROL_FITS, help="Output figures and CSVs.")
@@ -118,8 +118,8 @@ def main() -> None:
         run_diagnostics_task(args.exp, dataset, args.output_dir)
     elif args.mode == "plot":
         run_plot_task(args.exp, config, dataset, args.output_dir, n_jobs=args.n_jobs, replicates=replicates)
-    elif args.mode == "trends":
-        run_trend_task(args.exp, config, dataset, args.output_dir, n_jobs=args.n_jobs)
+    elif args.mode == "prune":
+        run_prune_task(args.exp, config, dataset, args.output_dir, n_jobs=args.n_jobs)
     else:
         refit = args.refit[0] if args.refit in (["missing"], ["all"]) else [int(r) for r in args.refit]
         run_fit_task(args.exp, config, dataset, args.output_dir, n_jobs=args.n_jobs, refit=refit, replicates=replicates)
