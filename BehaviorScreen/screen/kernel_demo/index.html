@@ -251,14 +251,21 @@ function gainOf(gain, v) {  // {draw(u), pdf(x), quantile10/90 (approx.), mass a
   if (!gain) return null;
   if (gain.type === "gamma") return {r: v.r_dispersion, pi: 0, c: 0, mu: 1};
   if (gain.type === "lognormal") return {sigma: v.sigma_fish, pi: 0, c: 0};
+  if (gain.type === "discrete") {  // atoms g_k with weights w_k (w_0's logit fixed at 0), rescaled to E[g] = 1
+    const logG = Array.from({length: gain.atoms}, (_, k) => v[`log_g${k}`]), z = logG.map((_, k) => k ? v[`z_w${k}`] : 0);
+    const w = z.map(Math.exp), sw = w.reduce((a, b) => a + b), mean = w.reduce((a, wk, k) => a + wk * Math.exp(logG[k]), 0) / sw;
+    return {atoms: logG.map(x => Math.exp(x) / mean), weights: w.map(x => x / sw), pi: 0, c: 0};
+  }
   const pi = sigmoid(v.z_pi_nonresponder), c = gain.fit_c ? sigmoid(v.z_c_nonresponder, gain.c_upper) : gain.c;
   return {r: v.r_dispersion, pi, c, mu: (1 - pi * c) / (1 - pi)};
 }
 function drawGain(g, u) {
+  if (g.atoms) { let x = u(), k = 0; while (k < g.atoms.length - 1 && (x -= g.weights[k]) > 0) k++; return g.atoms[k]; }
   if (g.sigma !== undefined) return Math.exp(g.sigma * normal(u) - g.sigma * g.sigma / 2);
   return u() < g.pi ? g.c : gammaDraw(u, g.r, g.r / g.mu);
 }
-const gainPdf = (g, x) => g.sigma === undefined ? (1 - g.pi) * gammaPdf(x, g.r, g.r / g.mu)
+const gainPdf = (g, x) => g.atoms ? g.atoms.reduce((a, gk, k) => a + g.weights[k] * Math.max(0, 1 - Math.abs(x - gk) / 0.03), 0)  // a spike of height w_k per atom
+  : g.sigma === undefined ? (1 - g.pi) * gammaPdf(x, g.r, g.r / g.mu)
   : x <= 0 ? 0 : Math.exp(-((Math.log(x) + g.sigma * g.sigma / 2) ** 2) / (2 * g.sigma * g.sigma)) / (x * g.sigma * Math.sqrt(2 * Math.PI));
 function gainQuantiles(g) {  // 10th and 90th percentiles of the fish gain, by simulation
   const u = rng(7), draws = Array.from({length: 4000}, () => drawGain(g, u)).sort((a, b) => a - b);
@@ -314,7 +321,7 @@ function render() {
   // 3. gains
   if (g) {
     const xs = linspace(0.001, 3, 300), series = [{ys: xs.map(x => gainPdf(g, x)), color: "#7c3aed"}],
-      items = [["#7c3aed", g.sigma === undefined ? `fish gain g_f (r = ${g.r.toFixed(2)})` : `fish gain g_f (σ = ${g.sigma.toFixed(2)})`]];
+      items = [["#7c3aed", g.atoms ? `fish gain g_f (${g.atoms.length} atoms: spike heights are their weights)` : g.sigma === undefined ? `fish gain g_f (r = ${g.r.toFixed(2)})` : `fish gain g_f (σ = ${g.sigma.toFixed(2)})`]];
     if (gain.trial) { series.push({ys: xs.map(x => gammaPdf(x, v.r_trial, v.r_trial)), color: "#059669"}); items.push(["#059669", `trial gain h_fm (a = ${v.r_trial.toFixed(2)})`]); }
     plot(document.getElementById("c-gain"), xs, series, {xLabel: "gain", yLabel: "density"});
     document.getElementById("l-gain").innerHTML = legend(items) + (g.pi ? `<div class="legend">Plus non-responders: ${(100 * g.pi).toFixed(1)}% of fish with gain ${g.c.toFixed(3)}.</div>` : "");

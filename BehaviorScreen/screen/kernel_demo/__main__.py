@@ -10,6 +10,7 @@ page draws beside its simulations.
     python -m BehaviorScreen.screen.kernel_demo [-o <fit output dir>] [-d <data root>]
 """
 import argparse
+import re
 import json
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -24,7 +25,7 @@ from BehaviorScreen.screen.control_models.run_analysis import add_data_arguments
 from BehaviorScreen.screen.control_models.tasks import load_fit_records
 from BehaviorScreen.point_process.dataset import PointProcessDataset
 from BehaviorScreen.screen.loader import BehavioralDataLoader
-from BehaviorScreen.point_process.frailty import Frailty, LognormalFamily, SideFrailty, ZeroInflatedFamily
+from BehaviorScreen.point_process.frailty import DiscreteFamily, Frailty, LognormalFamily, SideFrailty, ZeroInflatedFamily
 from BehaviorScreen.point_process.lag_kernel import LagKernel
 from BehaviorScreen.point_process.point_process import PointProcess
 from BehaviorScreen.point_process.poisson_process import PoissonProcess, RateKernel
@@ -102,6 +103,12 @@ def describe(name: str, kernel_kind: str, exgauss: bool) -> Tuple[str, str]:
     if name.startswith("contra_"):
         unit, info = describe(name[len("contra_"):], kernel_kind, exgauss)
         return unit, f"{info} (contra side)"
+    if re.fullmatch(r"B_\d+", name):
+        return "Hz", f"rate in time bin {name[2:]} (piecewise time course, the same in every trial)"
+    if re.fullmatch(r"log_g\d+", name):
+        return "log", f"discrete fish gains: log gain of atom {name[5:]} (all rescaled to a mean gain of 1)"
+    if re.fullmatch(r"z_w\d+", name):
+        return "logit", f"discrete fish gains: log weight of atom {name[3:]} relative to atom 0"
     survival = kernel_kind.endswith("survival")
     for table, applies in ((EXGAUSS_SURVIVAL, survival and exgauss), (SURVIVAL, survival), (PARAMETERS, True)):
         if applies and name in table:
@@ -141,8 +148,9 @@ def structure(model: PointProcess, values: Dict[str, float], t_end: float) -> di
     rate = lambda k, args=None: component(k, args or same(k), values, False, t_end)
     if isinstance(model, Frailty):
         gains = model.gains
-        gain = {"type": "zero_inflated", "fit_c": gains.fit_c, "c": gains.c_init, "c_upper": gains.c_upper} \
-            if isinstance(gains, ZeroInflatedFamily) else {"type": "lognormal" if isinstance(gains, LognormalFamily) else "gamma"}
+        gain = {"type": "zero_inflated", "fit_c": gains.fit_c, "c": gains.c_init, "c_upper": gains.c_upper} if isinstance(gains, ZeroInflatedFamily) \
+            else {"type": "discrete", "atoms": gains.n_atoms} if isinstance(gains, DiscreteFamily) \
+            else {"type": "lognormal" if isinstance(gains, LognormalFamily) else "gamma"}
         return {"kind": "gain", "gain": gain, "trial": model.trial_gain, "ceiling": model.ceiling, "engagement": model.engagement, "active": model.active_state, "side": isinstance(model, SideFrailty),
                 "base": structure(model.base_process, values, t_end)}
     if isinstance(model, SidedRenewalProcess):
