@@ -1,9 +1,11 @@
 """
 Whether an experiment's stimulus changes how often fish swim or which bouts they do: the rate of every
-bout, of the ipsi and contra events (its turns; or of each category of its events, unsided) and of the other bouts against time since onset, each over its
-baseline (the second half of the trial), and the share of each kind among all bouts. If the total only dips
-while the ipsi share peaks, the ipsi bump is a change of bout type, not extra bouts (marked_process). Shown
-over the first SHOWN_S s at BIN_S and over the whole trial at TRIAL_BIN_S, for effects that build up.
+bout, of the events (ipsi and contra, per category if several; unsided, per category) and of the other bouts
+against time since onset, each over its baseline (the second half of the trial), and the share of each kind
+among all bouts. If the total only dips while the ipsi share peaks, the ipsi bump is a change of bout type, not
+extra bouts (marked_process). Shown over the first SHOWN_S s at BIN_S and over the whole trial at TRIAL_BIN_S,
+for effects that build up. With sided events of several categories, a second table gives each category's
+share of all bouts and its ipsi fraction, by window.
 
     python -m BehaviorScreen.screen.side_analysis.onset_bout_types phototaxis -d <data root> -o onset_bout_types.png
 """
@@ -30,8 +32,11 @@ def bout_times(dataset: PointProcessDataset) -> Dict[str, np.ndarray]:
     """Every bout in the trial window, by kind: all, the events (ipsi and contra if they have sides, else by category), the other bouts."""
     within = lambda times: times[(times >= 0) & (times < dataset.duration_s)]
     side, category = dataset.marks["laterality"], dataset.marks["category"]
-    if np.isin(side, [IPSI, CONTRA]).all():
-        events = {"ipsi": within(dataset.event_times[side == IPSI]), "contra": within(dataset.event_times[side == CONTRA])}
+    sides = {"ipsi": IPSI, "contra": CONTRA}
+    if np.isin(side, [IPSI, CONTRA]).all() and len(np.unique(category)) > 1:
+        events = {f"{CATEGORIES[c]} {name}": within(dataset.event_times[(category == c) & (side == s)]) for c in np.unique(category) for name, s in sides.items()}
+    elif np.isin(side, [IPSI, CONTRA]).all():
+        events = {name: within(dataset.event_times[side == s]) for name, s in sides.items()}
     else:
         events = {CATEGORIES[c]: within(dataset.event_times[category == c]) for c in np.unique(category)}
     others = np.concatenate([within(dataset.other_times(f, t)) for f, t, _ in dataset.iter_streams()])
@@ -58,6 +63,15 @@ def window_table(times: Dict[str, np.ndarray], n_streams: int, duration_s: float
                       "share of all": table.drop(columns="all").div(table["all"], axis=0)}, axis=1).round(3)
 
 
+def category_table(times: Dict[str, np.ndarray], n_streams: int, duration_s: float) -> pd.DataFrame:
+    """Each category of sided events by window: its share of all bouts and the ipsi fraction among its bouts."""
+    table = pd.DataFrame({f"{a:g}-{b:g} s": rates(times, n_streams, np.array([a, b])).iloc[0] for a, b in windows(duration_s)}).T
+    categories = sorted({kind.rsplit(" ", 1)[0] for kind in times if kind.endswith(" ipsi")})
+    both = {c: table[f"{c} ipsi"] + table[f"{c} contra"] for c in categories}
+    return pd.concat({"share of all": pd.DataFrame({c: both[c] / table["all"] for c in categories}),
+                      "ipsi fraction": pd.DataFrame({c: table[f"{c} ipsi"] / both[c] for c in categories})}, axis=1).round(3)
+
+
 def plot(times: Dict[str, np.ndarray], n_streams: int, duration_s: float, title: str, out: Path) -> None:
     """Rate, rate over baseline and share of all bouts against time since onset: the first SHOWN_S s, the whole trial."""
     baseline = rates(times, n_streams, np.array([duration_s / 2, duration_s])).iloc[0]
@@ -65,11 +79,14 @@ def plot(times: Dict[str, np.ndarray], n_streams: int, duration_s: float, title:
     for row, (shown, step) in zip(axes, [(min(SHOWN_S, duration_s), BIN_S), (duration_s, TRIAL_BIN_S)]):
         binned = rates(times, n_streams, np.arange(0.0, shown + step / 2, step))
         share = binned.drop(columns="all").div(binned["all"], axis=0)
-        for kind, color in ((k, COLORS.get(k, f"C{i + 2}")) for i, k in enumerate(times)):
-            row[0].plot(binned.index, binned[kind], color=color, label=kind, drawstyle="steps-post")
-            row[1].plot(binned.index, binned[kind] / baseline[kind], color=color, label=kind, drawstyle="steps-post")
+        categories = list(dict.fromkeys(kind.rsplit(" ", 1)[0] for kind in times))
+        for kind in times:
+            color = COLORS.get(kind, f"C{categories.index(kind.rsplit(' ', 1)[0]) + 1}")
+            style = dict(color=color, label=kind, drawstyle="steps-post", ls="--" if kind.endswith(" contra") else "-")
+            row[0].plot(binned.index, binned[kind], **style)
+            row[1].plot(binned.index, binned[kind] / baseline[kind], **style)
             if kind != "all":
-                row[2].plot(share.index, share[kind], color=color, label=kind, drawstyle="steps-post")
+                row[2].plot(share.index, share[kind], **style)
                 row[2].axhline(baseline[kind] / baseline["all"], color=color, ls=":", lw=1)
         row[1].axhline(1.0, color="black", ls=":", lw=1)
         for ax, name in zip(row, ["Rate (bouts / s / trial)", "Rate / baseline (2nd half of trial)", "Share of all bouts (dotted: baseline)"]):
@@ -85,6 +102,9 @@ def main(experiment: str, data_root: Path, out: Path) -> None:
     times = bout_times(dataset)
     n_streams = int(dataset.fish_trial_mask.sum())
     print(window_table(times, n_streams, dataset.duration_s).to_string())
+    if any(kind.endswith(" ipsi") for kind in times):
+        print("\nBy category of sided events:")
+        print(category_table(times, n_streams, dataset.duration_s).to_string())
     plot(times, n_streams, dataset.duration_s, f"{experiment}: events {dataset.category_label}, the other bouts every other one", out)
 
 

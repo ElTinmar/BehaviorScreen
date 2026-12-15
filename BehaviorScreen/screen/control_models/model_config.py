@@ -383,6 +383,7 @@ def get_model_config() -> Dict[str, dict]:
     gratings = ["grating right", "grating left"]
     marked = marked_models()
     forward, bursts = omr_forward_models(), omr_forward_burst_models()
+    prey_null = [marked_renewal(flat(), LogOdds.constant(), LogOdds.constant())]
     # OMR: the turns' share starts low and settles; the bias toward the motion switches on from none at onset, peaks
     # ~0.5 s after onset, settles, and grows over trials until it levels off
     lateral = lateral_motion_models("turn", lambda: LogOdds.settling_step(tau_init=1.0), lambda: saturating_trials(LogOdds.gated_pulse(A_init=0.4)))
@@ -533,6 +534,11 @@ def get_model_config() -> Dict[str, dict]:
             dataset(OKR_SWIMS, CONTRA, 9.0, stim=Stim.OKR), flat_models(),
         ),
         # Both sides of a directional stimulus: strength (ipsi amplitudes) and directionality D
+        # every bout during prey, whether it is a J-turn or a routine turn and to which side; a null rung until the
+        # dynamics of each are settled (onset_bout_types)
+        "prey_capture_bouts": experiment(
+            dataset(["JT", "RT"], [IPSI, CONTRA], 24.0, stim=Stim.PREY_CAPTURE, all_bouts=True), prey_null, null=prey_null[0],
+        ),
         "prey_capture": experiment(
             dataset("JT", [IPSI, CONTRA], 24.0, stim=Stim.PREY_CAPTURE),
             sided_models(lambda: prey("Peak_Baseline_Ripple"), flat, renewal=True) + [sided(decay(), flat()), side_gamma(sided(decay(), flat()))],
