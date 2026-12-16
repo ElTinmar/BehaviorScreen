@@ -240,13 +240,15 @@ def typed_sides_models(spec: Sequence[TypeSpec]) -> List[PointProcess]:
     Every bout as one renewal process, each of the sided types of spec asked in order (TypedSidesProcess: the first
     type's log odds are its share of all bouts), and each one ipsi or contra. First constants, then a brief dip of
     the rate at onset and the types' kernels, then bouts of the first type that make the next ones of it (memory),
-    then a fish gain and fish side preference of the first type, a trial gain as well, and fish that differ in how
-    often their bouts are of the first type.
+    then a fish gain and fish side preference of the first type, a trial gain as well, fish that differ in how often
+    their bouts are of the first type, and fish that differ in every share and side. Last, the kernels' rung without
+    recovery after each bout (a Poisson process): what the recovery is worth.
     """
-    def bouts(kernels: bool = True, memory: bool = False) -> TypedSidesProcess:
+    def bouts(kernels: bool = True, memory: bool = False, renewal: bool = True) -> TypedSidesProcess:
         types = [SidedType(name, tuple(bouts_category_name_short.index(c) for c in categories), kind() if kernels else LogOdds.constant(),
                            side() if kernels else LogOdds.constant()) for name, categories, kind, side in spec]
-        return TypedSidesProcess(RateKernelFactory.onset_dip() if kernels else flat(), types, RenewalKernelFactory.weibull_recovery(), memory=memory)
+        history = RenewalKernelFactory.weibull_recovery() if renewal else RenewalKernelFactory.no_recovery()
+        return TypedSidesProcess(RateKernelFactory.onset_dip() if kernels else flat(), types, history, memory=memory)
     first = spec[0][0]
     side = {f"{first}_side": [f"{first}_side"]}
     return [
@@ -256,6 +258,8 @@ def typed_sides_models(spec: Sequence[TypeSpec]) -> List[PointProcess]:
         TypedSidesFrailty(bouts(memory=True), side),
         TypedSidesFrailty(bouts(memory=True), side, trial_gain=True),
         TypedSidesFrailty(bouts(memory=True), {**side, first: [first]}, trial_gain=True),
+        TypedSidesFrailty(bouts(memory=True), {key: [key] for name, *_ in spec for key in (f"{name}_side", name)}, trial_gain=True),
+        bouts(renewal=False),
     ]
 
 

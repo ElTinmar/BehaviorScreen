@@ -57,6 +57,12 @@ class RenewalKernelFactory:
         )
 
     @staticmethod
+    def no_recovery() -> RenewalKernel:
+        """rho(lag) = 1: no dependence on the last event, a Poisson process (the reference of a renewal ladder)."""
+        return RenewalKernel(name="NoRecovery", func=lambda lag, params: xp.ones_like(lag), param_names=[], initial_guesses=[], bounds=[],
+                             latex_formula=r"$\rho(\Delta t) = 1$")
+
+    @staticmethod
     def exponential_excitation() -> RenewalKernel:
         """
         rho(0) = 1 + A_exc, decaying to 1 with time constant tau_exc. A_exc >= 0,

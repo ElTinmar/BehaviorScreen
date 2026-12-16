@@ -336,7 +336,7 @@ FOLDER_TOKENS = [
     (r"LognormalSideMixedEffects", "side_lngain"), (r"LognormalMixedEffects", "lngain"),
     (r"DiscreteSideMixedEffects", "side_dgain"), (r"DiscreteMixedEffects", "dgain"),
     (r"BaselineOnly", "baseline_gain"), (r"\+Trial", "trial"), (r"\+Hour", "hour"), (r"SidedSurvival", "sided_survival"),
-    (r"(?<!Sided)Survival ", "survival"), (r"Marked", "marked"), (r"Typed(?!Sides)", "typed"), (r"TypedSides\[", "tsides"), (r" memory", "mem"), (r"Renewal", "renewal"), (r"MarkedPoisson|TypedPoisson", "poisson"), (r"Hawkes", "hawkes"),
+    (r"(?<!Sided)Survival ", "survival"), (r"Marked", "marked"), (r"Typed(?!Sides)", "typed"), (r"TypedSides\[", "tsides"), (r" memory", "mem"), (r"Renewal", "renewal"), (r"MarkedPoisson|TypedPoisson|NoRecovery", "poisson"), (r"Hawkes", "hawkes"),
     (r"Saturating", "sat"), (r"\+Ceiling", "ceil"), (r"\+Engagement", "eng"), (r"\+Active", "act"),
 ]
 
