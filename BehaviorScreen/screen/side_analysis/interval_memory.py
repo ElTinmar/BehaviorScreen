@@ -4,8 +4,8 @@ the bouts alone, in an experiment of every bout (e.g. phototaxis_bouts). Interva
 trial (so neither fish nor trial gains correlate them) and start after SETTLED_S (past the onset transient).
 Centering alone makes a memoryless process look slightly anti-correlated, so every statistic is shown next
 to the same one for the intervals shuffled within each trial.
-Each bout is of a kind: ipsi or contra (its side, if of the selected type), the selected type without side
-(event), or other. Three explanations predict different things:
+Each bout is of a kind: its category and side if of a selected type ("JT ipsi"; "ipsi" and "contra" alone where
+the experiment selects one type), or other. Three explanations predict different things:
 
 - the kind sets the pause: the previous bout's kind (recovery) or the next one's (bout choice depending on
   elapsed time) predicts the interval, and with it the previous interval adds little; kinds come in runs;
@@ -13,6 +13,9 @@ Each bout is of a kind: ipsi or contra (its side, if of the selected type), the 
   correlation fades with the time between intervals, not with how many bouts lie between them;
 - self-excitation (Hawkes): intervals shorten as short intervals accumulate, and after a long gap
   (excitation decayed) the interval before it no longer matters.
+
+Kinds in runs are checked against the kinds shuffled within each trial (which keeps each fish's and trial's
+share of turns and sides), and the side of a turn against the side of the turn before it, by the time between.
 
     python -m BehaviorScreen.screen.side_analysis.interval_memory phototaxis_bouts -d <data root> -o interval_memory.png
 """
@@ -26,20 +29,36 @@ import pandas as pd
 
 from BehaviorScreen.point_process.dataset import PointProcessDataset
 from BehaviorScreen.point_process.sided_process import CONTRA, IPSI
+from megabouts.utils import bouts_category_name_short
 from BehaviorScreen.screen.control_models.model_config import get_model_config
 from BehaviorScreen.screen.side_analysis.expected_counts import control_dataset
 
 SETTLED_S, MAX_LAG, TIME_BINS_S, MAX_RUN = 2.0, 15, np.arange(0.0, 8.5, 0.5), 5
-KINDS = ["other", "event", "ipsi", "contra"]
+TURN_GAPS_S = [0.0, 0.5, 1.0, 2.0, 4.0, 8.0, np.inf]
 
 
-def intervals(dataset: PointProcessDataset) -> pd.DataFrame:
-    """One row per interval within a trial: stream, start time, centered log interval, kinds of the bouts before and after it."""
+def bout_table(dataset: PointProcessDataset) -> pd.DataFrame:
+    """Every bout in the trial window, in order within its stream, with its kind (category and side, or other)."""
     side, selected = dataset.marks["laterality"], np.asarray(dataset.marks["selected"], bool)
-    kind = np.where(side == IPSI, "ipsi", np.where(side == CONTRA, "contra", np.where(selected, "event", "other")))
+    category = np.array(bouts_category_name_short)[dataset.marks["category"]]
+    side_name = np.where(side == IPSI, "ipsi", np.where(side == CONTRA, "contra", ""))
+    kind = np.char.strip(np.char.add(np.char.add(category, " "), side_name))
+    if len(np.unique(category[selected])) == 1:
+        kind = np.where(side_name == "", "event", side_name)
+    kind = np.where(selected, kind, "other")
     bouts = pd.DataFrame({"stream": dataset.event_fish_idx * dataset.num_trials + dataset.event_trials_idx,
                           "t": dataset.event_times, "kind": kind})
-    bouts = bouts[(bouts["t"] >= 0) & (bouts["t"] < dataset.duration_s)].sort_values(["stream", "t"])
+    return bouts[(bouts["t"] >= 0) & (bouts["t"] < dataset.duration_s)].sort_values(["stream", "t"]).reset_index(drop=True)
+
+
+def shuffled_kinds(bouts: pd.DataFrame, rng: np.random.Generator) -> pd.DataFrame:
+    """The kinds in a random order within each trial, the bout times kept."""
+    order = bouts.assign(key=rng.random(len(bouts))).sort_values(["stream", "key"]).index
+    return bouts.assign(kind=bouts.loc[order, "kind"].to_numpy())
+
+
+def intervals(bouts: pd.DataFrame) -> pd.DataFrame:
+    """One row per interval within a trial: stream, start time, centered log interval, kinds of the bouts before and after it."""
     nxt = bouts.groupby("stream").shift(-1)
     rows = bouts.assign(y=np.log(nxt["t"] - bouts["t"]), next_kind=nxt["kind"]).dropna(subset=["y"])
     rows = rows[rows["t"] >= SETTLED_S].rename(columns={"kind": "prev_kind"})
@@ -113,16 +132,28 @@ def after_long_gap(rows: pd.DataFrame) -> pd.DataFrame:
     return pd.Series({q: slope(data[quarter == q]) for q in ["shortest", "longest"]}, name="slope on the interval two before")
 
 
-def kind_runs(rows: pd.DataFrame) -> pd.DataFrame:
-    """P(kind of a bout | kind of the bout before it), and the kind's overall share (independent kinds: every row the same)."""
-    table = pd.crosstab(rows["prev_kind"], rows["next_kind"], normalize="index")
-    table.loc["overall"] = rows["next_kind"].value_counts(normalize=True)
-    return table[[k for k in KINDS if k in table.columns]].round(3)
+def kind_runs(bouts: pd.DataFrame) -> pd.DataFrame:
+    """P(kind of a bout | kind of the bout before it) after SETTLED_S, and the kind's overall share (independent kinds: every row the same)."""
+    prev = bouts.groupby("stream")["kind"].shift(1)
+    keep = prev.notna() & (bouts["t"] >= SETTLED_S)
+    table = pd.crosstab(prev[keep].rename("prev_kind"), bouts.loc[keep, "kind"].rename("kind"), normalize="index")
+    table.loc["overall"] = bouts.loc[keep, "kind"].value_counts(normalize=True)
+    return table[sorted(table.columns, key=lambda k: (k != "other", k))]
+
+
+def side_chains(bouts: pd.DataFrame) -> pd.DataFrame:
+    """P(a turn after SETTLED_S is to the side of the turn before it in the trial, whatever their types), by the time between them (TURN_GAPS_S)."""
+    turns = bouts[bouts["kind"].str.endswith(("ipsi", "contra"))].assign(side=lambda b: b["kind"].str.endswith("ipsi"))
+    before = turns.groupby("stream")[["t", "side"]].shift(1)
+    keep = before["t"].notna() & (turns["t"] >= SETTLED_S)
+    same = (turns["side"] == before["side"])[keep]
+    gap = pd.cut(turns["t"][keep] - before["t"][keep], TURN_GAPS_S, right=False)
+    return same.groupby(gap, observed=False).agg(["mean", "size"]).rename(columns={"mean": "same side", "size": "pairs"})
 
 
 def main(experiment: str, data_root: Path, out: Path) -> None:
-    dataset = control_dataset(data_root, get_model_config()[experiment])
-    rows = intervals(dataset)
+    bouts = bout_table(control_dataset(data_root, get_model_config()[experiment]))
+    rows = intervals(bouts)
     table, fitted = regressions(rows)
     rng = np.random.default_rng(0)
     null_rows = shuffled(rows, rng)
@@ -135,8 +166,13 @@ def main(experiment: str, data_root: Path, out: Path) -> None:
     print(table.to_string())
     print("Shuffled within trial:")
     print(regressions(null_rows)[0].to_string())
-    print("\nKind of a bout given the kind of the one before:")
-    print(kind_runs(rows).to_string())
+    null_bouts = shuffled_kinds(bouts, rng)
+    print("\nKind of a bout given the kind of the one before, observed and with the kinds shuffled within trial:")
+    print(pd.concat({"observed": kind_runs(bouts), "shuffled": kind_runs(null_bouts)}, axis=1).round(3).to_string())
+    if bouts["kind"].str.endswith(("ipsi", "contra")).any():
+        print("\nP(a turn is to the side of the turn before it), by the time between them:")
+        observed = side_chains(bouts)
+        print(observed.assign(shuffled=side_chains(null_bouts)["same side"]).round(3).to_string())
     print("\nMean interval after a run of k short intervals:")
     print(side_by_side(after_short_runs))
     print("\nSlope of the interval on the one two before, by the interval between them:")
@@ -167,7 +203,7 @@ def main(experiment: str, data_root: Path, out: Path) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("experiment", help="An experiment of model_config of every bout, e.g. phototaxis_bouts, omr_lateral_bouts, omr_forward_bouts.")
+    parser.add_argument("experiment", help="An experiment of model_config of every bout, e.g. phototaxis_bouts, prey_capture_bouts, omr_lateral_types.")
     parser.add_argument("-d", "--data-root", type=Path, required=True, help="Folder of bouts_all.csv, valid_trials_all.csv and qc_all.csv.")
     parser.add_argument("-o", "--out", type=Path, default=Path("interval_memory.png"))
     args = parser.parse_args()
