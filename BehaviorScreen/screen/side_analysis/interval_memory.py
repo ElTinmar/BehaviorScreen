@@ -16,6 +16,11 @@ the experiment selects one type), or other. Three explanations predict different
 
 Kinds in runs are checked against the kinds shuffled within each trial (which keeps each fish's and trial's
 share of turns and sides), and the side of a turn against the side of the turn before it, by the time between.
+Whether a burst of a type's bouts (e.g. J-turns) makes the later ones less likely: the share of the type among the
+bouts after the last one, by how long the run it closed was and the time since. A memory of the last one alone
+(the models' memory term) gives the same share whatever the run: the test is a share that falls with the run's
+length at the same time since. (Away from its bursts the share is below the trial's whenever the type clusters, so
+shuffling the kinds is no control here.)
 
     python -m BehaviorScreen.screen.side_analysis.interval_memory phototaxis_bouts -d <data root> -o interval_memory.png
 """
@@ -141,6 +146,28 @@ def kind_runs(bouts: pd.DataFrame) -> pd.DataFrame:
     return table[sorted(table.columns, key=lambda k: (k != "other", k))]
 
 
+def category(kind: pd.Series) -> pd.Series:
+    """The category of each bout's kind (JT of "JT ipsi"; "selected" where kinds have no category; None for other)."""
+    named = kind.str.split(" ").str[0]
+    return named.where(kind.str.contains(" "), "selected").where(kind != "other")
+
+
+def after_runs(bouts: pd.DataFrame, name: str) -> pd.DataFrame:
+    """
+    Share of the category name among the bouts after SETTLED_S, by the length of the run of its bouts (in a row) that
+    the last of them before closed (1 to MAX_RUN or more) and the time since that last one (TURN_GAPS_S); and the pairs.
+    """
+    of = category(bouts["kind"]) == name
+    block = ((of != of.shift()) | (bouts["stream"] != bouts["stream"].shift())).cumsum()
+    length = of.groupby(block).cumcount() + 1
+    last = pd.DataFrame({"t": bouts["t"].where(of), "run": length.where(of)}).groupby(bouts["stream"]).shift(1).groupby(bouts["stream"]).ffill()
+    keep = last["t"].notna() & (bouts["t"] >= SETTLED_S)
+    gap = pd.cut((bouts["t"] - last["t"])[keep], TURN_GAPS_S, right=False)
+    run = np.minimum(last["run"][keep], MAX_RUN).astype(int).rename(f"run of {name} (last: {MAX_RUN} or more)")
+    grouped = of[keep].astype(float).groupby([gap, run], observed=False)
+    return pd.concat({"share": grouped.mean().unstack(), "pairs": grouped.size().unstack()}, axis=1)
+
+
 def side_chains(bouts: pd.DataFrame) -> pd.DataFrame:
     """P(a turn after SETTLED_S is to the side of the turn before it in the trial, whatever their types), by the time between them (TURN_GAPS_S)."""
     turns = bouts[bouts["kind"].str.endswith(("ipsi", "contra"))].assign(side=lambda b: b["kind"].str.endswith("ipsi"))
@@ -173,6 +200,10 @@ def main(experiment: str, data_root: Path, out: Path) -> None:
         print("\nP(a turn is to the side of the turn before it), by the time between them:")
         observed = side_chains(bouts)
         print(observed.assign(shuffled=side_chains(null_bouts)["same side"]).round(3).to_string())
+    for name in category(bouts["kind"]).dropna().unique():
+        print(f"\nShare of {name} among the bouts after its last one (all bouts after {SETTLED_S} s: "
+              f"{(category(bouts.loc[bouts['t'] >= SETTLED_S, 'kind']) == name).mean():.3f}), by the run that one closed and the time since:")
+        print(after_runs(bouts, name).round(3).to_string())
     print("\nMean interval after a run of k short intervals:")
     print(side_by_side(after_short_runs))
     print("\nSlope of the interval on the one two before, by the interval between them:")
