@@ -443,6 +443,14 @@
   "initial": 15742.935714296862,
   "moved": 16681.54612938147
  },
+ "GammaTypedSidesMixedEffects(HAT_side, HAT, RT_side, RT)+Trial[TypedSides[OnsetDip, history: WeibullRecovery, HAT: SettlingStep | Saturating GatedPulse, RT: SettlingStep | Saturating GatedPulse, HAT memory, HAT side memory, interval]]": {
+  "initial": 14826.826455370854,
+  "moved": 15340.123812195743
+ },
+ "GammaTypedSidesMixedEffects(HAT_side, HAT, RT_side, RT)+Trial[TypedSides[OnsetDip, history: WeibullRecovery, HAT: SettlingStep | Saturating GatedPulse, RT: SettlingStep | Saturating GatedPulse, HAT memory, HAT side memory]]": {
+  "initial": 14826.826455370854,
+  "moved": 15324.563062010267
+ },
  "GammaTypedSidesMixedEffects(HAT_side, HAT, RT_side, RT)+Trial[TypedSides[OnsetDip, history: WeibullRecovery, HAT: SettlingStep | Saturating GatedPulse, RT: SettlingStep | Saturating GatedPulse, HAT memory]]": {
   "initial": 14826.826560743908,
   "moved": 15324.57337676501
@@ -459,6 +467,14 @@
   "initial": 16623.245923367896,
   "moved": 17519.12861082634
  },
+ "GammaTypedSidesMixedEffects(JT_side, JT, RT_side, RT)+Trial[TypedSides[OnsetDip, history: WeibullRecovery, JT: Oscillating(OnsetPulse) | Oscillating(OnsetPulse), RT: Oscillating(Trend) | Oscillating(SettlingStep), JT memory, JT side memory, interval]]": {
+  "initial": 16007.510334422526,
+  "moved": 16550.7029486084
+ },
+ "GammaTypedSidesMixedEffects(JT_side, JT, RT_side, RT)+Trial[TypedSides[OnsetDip, history: WeibullRecovery, JT: Oscillating(OnsetPulse) | Oscillating(OnsetPulse), RT: Oscillating(Trend) | Oscillating(SettlingStep), JT memory, JT side memory]]": {
+  "initial": 16007.510334422526,
+  "moved": 16543.872764850108
+ },
  "GammaTypedSidesMixedEffects(JT_side, JT, RT_side, RT)+Trial[TypedSides[OnsetDip, history: WeibullRecovery, JT: Oscillating(OnsetPulse) | Oscillating(OnsetPulse), RT: Oscillating(Trend) | Oscillating(SettlingStep), JT memory]]": {
   "initial": 16006.127654075688,
   "moved": 16541.764904022624
@@ -474,6 +490,14 @@
  "GammaTypedSidesMixedEffects(S2_side, S2)+Trial[TypedSides[OnsetDip, history: WeibullRecovery, S2: OnsetPulse(k=1) | Trend, S1: OnsetPulse(k=1) | Trend, turn: OnsetPulse(k=1) | Trend, S2 memory]]": {
   "initial": 19700.37102092141,
   "moved": 20938.817709217332
+ },
+ "GammaTypedSidesMixedEffects(S2_side, S2, S1_side, S1, turn_side, turn)+Trial[TypedSides[OnsetDip, history: WeibullRecovery, S2: OnsetPulse(k=1) | Trend, S1: OnsetPulse(k=1) | Trend, turn: OnsetPulse(k=1) | Trend, S2 memory, S2 side memory, interval]]": {
+  "initial": 18668.773413128773,
+  "moved": 19237.48448280733
+ },
+ "GammaTypedSidesMixedEffects(S2_side, S2, S1_side, S1, turn_side, turn)+Trial[TypedSides[OnsetDip, history: WeibullRecovery, S2: OnsetPulse(k=1) | Trend, S1: OnsetPulse(k=1) | Trend, turn: OnsetPulse(k=1) | Trend, S2 memory, S2 side memory]]": {
+  "initial": 18668.773413128773,
+  "moved": 19227.32496790895
  },
  "GammaTypedSidesMixedEffects(S2_side, S2, S1_side, S1, turn_side, turn)+Trial[TypedSides[OnsetDip, history: WeibullRecovery, S2: OnsetPulse(k=1) | Trend, S1: OnsetPulse(k=1) | Trend, turn: OnsetPulse(k=1) | Trend, S2 memory]]": {
   "initial": 18668.778649152577,

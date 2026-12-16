@@ -4,8 +4,11 @@ type (e.g. J-turns) or not; if not, of the second (routine turns) or not; and so
 or contra. Any categorical distribution of the marks can be written so; the order picks what the parameters mean:
 the first type's log odds are its share of all bouts, a later type's its share of the bouts of no earlier type. With memory, a bout of the first type makes
 the next ones more likely of it for a while (hunting sequences): its log odds get A p(time since the last one;
-t_peak, k = 1). Each bout's marks are then conditioned on the earlier ones, so the likelihood stays exact; the
-memory counts the window's bouts only.
+t_peak, k = 1). With side memory, a bout of the first type pulls the next ones of it to its side: their ipsi log
+odds get +-A_s p(time since it; t_peak_s, 1) (+ after an ipsi one). With interval, each type's log odds also follow
+the time since the bout before, of any type: beta log(gap / REF_GAP_S) (e.g. routine turns after long pauses).
+Each bout's marks are then conditioned on the earlier ones, so the likelihood stays exact; these terms count the
+window's bouts only.
 
 TypedSidesProcess: the renewal process and the marks; TypedSidesFrailty: its fish gain and fish effects on the log
 odds of chosen levels (each a mixture of its own, log_binary_mixture).
@@ -29,6 +32,7 @@ from .sided_process import CONTRA, IPSI, NONDIRECTIONAL, SIDE_NAMES, GroundRenew
 
 NO_CATEGORY = -1  # the category of a simulated bout of no type
 MEMORY_GUESSES, MEMORY_BOUNDS = [1.0, 0.22], [(-5.0, 10.0), (0.05, 2.0)]
+REF_GAP_S = 0.5  # gap since the bout before at which the interval term is 0
 
 
 @dataclass
@@ -47,65 +51,87 @@ class TypedSides:
     first (offset of them), then its own.
     """
 
-    def __init__(self, types: Sequence[SidedType], offset: int, memory: bool = False) -> None:
-        self.types, self.offset, self.memory = list(types), offset, memory
+    def __init__(self, types: Sequence[SidedType], offset: int, memory: bool = False, side_memory: bool = False, interval: bool = False) -> None:
+        self.types, self.offset = list(types), offset
+        self.memory, self.side_memory, self.interval = memory, side_memory, interval
         self.kernels = {key: kernel for t in self.types for key, kernel in [(t.name, t.kind), (f"{t.name}_side", t.side)]}
-        self.param_names = [f"{key}_{n}" for key, k in self.kernels.items() for n in k.param_names]
-        self.initial_guesses = [g for k in self.kernels.values() for g in k.initial_guesses]
-        self.bounds = [b for k in self.kernels.values() for b in k.bounds]
-        if memory:
-            self.param_names += [f"{self.types[0].name}_memory_A", f"{self.types[0].name}_memory_t_peak"]
-            self.initial_guesses += MEMORY_GUESSES
-            self.bounds += MEMORY_BOUNDS
-        self.constants = (memory, tuple(t.categories for t in self.types), *(c for k in self.kernels.values() for c in k.constants))  # PointProcess._constants
+        first = self.types[0].name
+        extras = ([(f"{first}_memory_A", MEMORY_GUESSES[0], MEMORY_BOUNDS[0]), (f"{first}_memory_t_peak", MEMORY_GUESSES[1], MEMORY_BOUNDS[1])] if memory else []) \
+            + ([(f"{first}_side_memory_A", 0.5, MEMORY_BOUNDS[0]), (f"{first}_side_memory_t_peak", 0.3, MEMORY_BOUNDS[1])] if side_memory else []) \
+            + ([(f"{t.name}_interval", 0.0, (-5.0, 5.0)) for t in self.types] if interval else [])
+        self.extra_names = [name for name, _, _ in extras]
+        self.param_names = [f"{key}_{n}" for key, k in self.kernels.items() for n in k.param_names] + self.extra_names
+        self.initial_guesses = [g for k in self.kernels.values() for g in k.initial_guesses] + [g for _, g, _ in extras]
+        self.bounds = [b for k in self.kernels.values() for b in k.bounds] + [b for _, _, b in extras]
+        self.constants = (memory, side_memory, interval, tuple(t.categories for t in self.types),
+                          *(c for k in self.kernels.values() for c in k.constants))  # PointProcess._constants
         self.params_: Optional[List[float]] = None
 
     def set_params(self, params: List[float]) -> None:
         self.params_ = list(params)
 
-    def _split(self, params: Sequence[float]) -> Tuple[Dict[str, Sequence[float]], Sequence[float]]:
-        """Each kernel's parameters and the memory's, out of a vector that starts with the rate kernel's and then the types'."""
+    def _split(self, params: Sequence[float]) -> Tuple[Dict[str, Sequence[float]], Dict[str, float]]:
+        """Each kernel's parameters and the extra terms' by name, out of a vector that starts with the rate kernel's and then the types'."""
         out, i = {}, self.offset
         for key, kernel in self.kernels.items():
             out[key], i = params[i : i + len(kernel.param_names)], i + len(kernel.param_names)
-        return out, params[i : i + 2 * self.memory]
+        return out, dict(zip(self.extra_names, params[i:]))
 
     def marks(self, dataset: PointProcessDataset) -> Dict[str, np.ndarray]:
-        """Per event: its level (index of its type, -1 none), whether ipsi, and the time since the stream's last earlier bout of the first type (NaN none)."""
+        """
+        Per event: its level (index of its type, -1 none), whether ipsi, and its history: the time since the stream's
+        last earlier bout of the first type (lag) and that bout's side (side_sign, +1 ipsi, -1 contra), and the time
+        since the bout before (gap); NaN (side_sign 0) where there is none.
+        """
 
         def compute() -> Dict[str, np.ndarray]:
             category = np.asarray(dataset.marks["category"])
             level = np.full(len(category), -1)
             for k, t in enumerate(self.types):
                 level[(level < 0) & np.isin(category, t.categories)] = k
+            ipsi = np.asarray(dataset.marks["laterality"]) == IPSI
             stream = dataset.event_fish_idx * dataset.num_trials + dataset.event_trials_idx
             order = np.lexsort((dataset.event_times, stream))
-            first = pd.Series(np.where(level[order] == 0, dataset.event_times[order], np.nan))
-            before = first.groupby(stream[order]).shift(1).groupby(stream[order]).ffill().to_numpy()
-            lag = np.empty(len(level))
-            lag[order] = dataset.event_times[order] - before
-            return {"level": level, "ipsi": np.asarray(dataset.marks["laterality"]) == IPSI, "lag": lag}
+            t, first = dataset.event_times[order], level[order] == 0
+            by = lambda values: pd.Series(values).groupby(stream[order])
+            last = pd.DataFrame({"t": np.where(first, t, np.nan), "sign": np.where(first, np.where(ipsi[order], 1.0, -1.0), np.nan)})
+            last = last.groupby(stream[order]).shift(1).groupby(stream[order]).ffill()
+            history = {"lag": t - last["t"].to_numpy(), "side_sign": last["sign"].fillna(0.0).to_numpy(), "gap": t - by(t).shift(1).to_numpy()}
+            out = {key: np.empty(len(level)) for key in history}
+            for key, values in history.items():
+                out[key][order] = values
+            return {"level": level, "ipsi": ipsi, **out}
 
         return dataset.cached(("typed_sides", tuple(t.categories for t in self.types)), compute)
 
-    def _memory(self, lag: np.ndarray, params: Sequence[float]) -> np.ndarray:
-        """A p(lag; t_peak, 1), 0 without a previous bout of the first type (lag NaN)."""
-        if not self.memory:
-            return xp.zeros_like(lag)
-        known = xp.where(xp.isnan(lag), 1.0, lag)
-        return xp.where(xp.isnan(lag), 0.0, params[0] * peak_normalized_pulse(known, params[1], 1.0))
+    @staticmethod
+    def _pulse(lag: np.ndarray, A: float, t_peak: float) -> np.ndarray:
+        """A p(lag; t_peak, 1), 0 where lag is NaN (no such bout before)."""
+        return xp.where(xp.isnan(lag), 0.0, A * peak_normalized_pulse(xp.where(xp.isnan(lag), 1.0, lag), t_peak, 1.0))
+
+    def _history_terms(self, history: Dict[str, np.ndarray], extra: Dict[str, float]) -> Dict[str, np.ndarray]:
+        """What the earlier bouts add to each key's log odds (memory, side memory, interval)."""
+        first, out = self.types[0].name, {}
+        if self.memory:
+            out[first] = self._pulse(history["lag"], extra[f"{first}_memory_A"], extra[f"{first}_memory_t_peak"])
+        if self.side_memory:
+            out[f"{first}_side"] = history["side_sign"] * self._pulse(history["lag"], extra[f"{first}_side_memory_A"], extra[f"{first}_side_memory_t_peak"])
+        if self.interval:
+            log_gap = xp.where(xp.isnan(history["gap"]), 0.0, xp.log(xp.where(xp.isnan(history["gap"]), REF_GAP_S, history["gap"]) / REF_GAP_S))
+            for t in self.types:
+                out[t.name] = out.get(t.name, 0.0) + extra[f"{t.name}_interval"] * log_gap
+        return out
 
     @property
     def frequency(self) -> Optional[float]:
         """The frequency of the kernels' oscillation (LogOdds.oscillating), if any."""
         return next((k.constants[0] for k in self.kernels.values() if k.name.startswith("Oscillating")), None)
 
-    def log_odds(self, t: np.ndarray, trial: np.ndarray, lag: np.ndarray, params: Sequence[float]) -> Dict[str, np.ndarray]:
-        """Every kernel's log odds at (t, trial); the first type's with the memory."""
-        kernels, memory = self._split(params)
-        z = {key: kernel.evaluate(t, trial, kernels[key]) for key, kernel in self.kernels.items()}
-        z[self.types[0].name] = z[self.types[0].name] + self._memory(lag, memory)
-        return z
+    def log_odds(self, t: np.ndarray, trial: np.ndarray, history: Dict[str, np.ndarray], params: Sequence[float]) -> Dict[str, np.ndarray]:
+        """Every key's log odds at (t, trial) after the earlier bouts' history (marks)."""
+        kernels, extra = self._split(params)
+        added = self._history_terms(history, extra)
+        return {key: kernel.evaluate(t, trial, kernels[key]) + added.get(key, 0.0) for key, kernel in self.kernels.items()}
 
     def masks(self, level: np.ndarray, ipsi: np.ndarray) -> Dict[str, Tuple[np.ndarray, np.ndarray]]:
         """Per key, the events it is asked of and their answers."""
@@ -118,7 +144,7 @@ class TypedSides:
     def terms(self, dataset: PointProcessDataset, params: Sequence[float]) -> Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray]]:
         """Per key: (fish, log odds, answer) of the events it is asked of."""
         m = self.marks(dataset)
-        z = self.log_odds(dataset.event_times, dataset.event_trials_idx, m["lag"], params)
+        z = self.log_odds(dataset.event_times, dataset.event_trials_idx, m, params)
         return {key: (dataset.event_fish_idx[asked], z[key][asked], answer[asked]) for key, (asked, answer) in self.masks(m["level"], m["ipsi"]).items()}
 
     def log_likelihood(self, dataset: PointProcessDataset, params: Sequence[float]) -> float:
@@ -127,12 +153,12 @@ class TypedSides:
     def jax_arrays(self, dataset: PointProcessDataset) -> Arrays:
         arrays = event_arrays(dataset)
         n, m = len(arrays["t"]), self.marks(dataset)
-        return Arrays({**arrays, "level": jnp.asarray(pad(m["level"], n, -1)), "ipsi": jnp.asarray(pad(m["ipsi"], n, False)),
-                       "lag": jnp.asarray(pad(m["lag"], n, np.nan))}, {"num_fish": dataset.num_fish})
+        fills = {"level": -1, "ipsi": False, "lag": np.nan, "side_sign": 0.0, "gap": np.nan}
+        return Arrays({**arrays, **{key: jnp.asarray(pad(m[key], n, fill)) for key, fill in fills.items()}}, {"num_fish": dataset.num_fish})
 
     def jax_terms(self, params: jnp.ndarray, a: Arrays) -> Dict[str, Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]]:
         """terms over every (padded) event: the fish of an event not asked, or padded, is the phantom num_fish."""
-        z = self.log_odds(a["t"], a["trial"], a["lag"], params)
+        z = self.log_odds(a["t"], a["trial"], a, params)
         return {key: (jnp.where(asked & a["valid"], a["fish"], a["num_fish"]), z[key], answer)
                 for key, (asked, answer) in self.masks(a["level"], a["ipsi"]).items()}
 
@@ -143,31 +169,34 @@ class TypedSides:
         return total
 
     def draw(self, times: np.ndarray, t_idx: int, rng: np.random.Generator, shifts: Dict[str, float]) -> dict:
-        """Each bout's marks in order (the memory needs the earlier ones); shifts: added to the log odds of their keys."""
-        z = self.log_odds(times, np.full_like(times, t_idx), np.full(len(times), np.nan), self.params_)
-        z = {key: value + shifts.get(key, 0.0) for key, value in z.items()}
-        memory = self._split(self.params_)[1]
-        category, side, last_first = np.full(len(times), NO_CATEGORY), np.full(len(times), NONDIRECTIONAL), np.nan
+        """Each bout's marks in order (the history terms need the earlier ones); shifts: added to the log odds of their keys."""
+        kernels, extra = self._split(self.params_)
+        z = {key: kernel.evaluate(times, np.full_like(times, t_idx), kernels[key]) + shifts.get(key, 0.0) for key, kernel in self.kernels.items()}
+        category, side = np.full(len(times), NO_CATEGORY), np.full(len(times), NONDIRECTIONAL)
+        last_first, sign, previous = np.nan, 0.0, np.nan
         for i, t in enumerate(times):
+            added = self._history_terms({"lag": np.array([t - last_first]), "side_sign": np.array([sign]), "gap": np.array([t - previous])}, extra)
+            at = lambda key: z[key][i] + float(np.asarray(added.get(key, 0.0)).ravel()[0])
             for k, sided in enumerate(self.types):
-                log_odds = z[sided.name][i] + (float(self._memory(np.array([t - last_first]), memory)[0]) if k == 0 else 0.0)
-                if rng.random() < expit(log_odds):
+                if rng.random() < expit(at(sided.name)):
                     category[i] = sided.categories[0]
-                    side[i] = IPSI if rng.random() < expit(z[f"{sided.name}_side"][i]) else CONTRA
-                    last_first = t if k == 0 else last_first
+                    side[i] = IPSI if rng.random() < expit(at(f"{sided.name}_side")) else CONTRA
+                    if k == 0:
+                        last_first, sign = t, 1.0 if side[i] == IPSI else -1.0
                     break
+            previous = t
         return {"category": category, "laterality": side, "selected": category != NO_CATEGORY}
 
 
 class TypedSidesProcess(GroundRenewalProcess):
-    """lambda(t, m) = rho(t - last bout) * kernel(t, m) for every bout, its marks a TypedSides of types (memory: on the first type's log odds)."""
+    """lambda(t, m) = rho(t - last bout) * kernel(t, m) for every bout, its marks a TypedSides of types (memory, side memory, interval: TypedSides)."""
 
     def __init__(
         self, kernel: RateKernel, types: Sequence[SidedType], renewal_kernel: RenewalKernel, memory: bool = False,
-        integration_dt: float = 0.02, gain_on_drive: bool = False,
+        side_memory: bool = False, interval: bool = False, integration_dt: float = 0.02, gain_on_drive: bool = False,
     ) -> None:
         PointProcess.__init__(self, integration_dt)
-        self.typed_sides, self._gain_on_drive = TypedSides(types, len(kernel.param_names), memory), gain_on_drive
+        self.typed_sides, self._gain_on_drive = TypedSides(types, len(kernel.param_names), memory, side_memory, interval), gain_on_drive
         self._n_marks = len(kernel.param_names) + len(self.typed_sides.param_names)
         n = len(kernel.param_names)
         with_marks = replace(
@@ -179,7 +208,8 @@ class TypedSidesProcess(GroundRenewalProcess):
         self.ground = RenewalProcess(with_marks, renewal_kernel, integration_dt=integration_dt)
         self.param_names, self.initial_guesses, self.bounds = self.ground.param_names, self.ground.initial_guesses, self.ground.bounds
         types_name = ", ".join(f"{t.name}: {t.kind.name} | {t.side.name}" for t in types)
-        self.name = f"TypedSides[{kernel.name}, history: {renewal_kernel.name}, {types_name}" + (f", {types[0].name} memory" if memory else "") + "]"
+        terms = [f"{types[0].name} memory"] * memory + [f"{types[0].name} side memory"] * side_memory + ["interval"] * interval
+        self.name = f"TypedSides[{kernel.name}, history: {renewal_kernel.name}, {', '.join([types_name, *terms])}]"
         rhs = kernel.latex_formula.strip("$").split("=", 1)[-1].strip()
         self.latex_formula = rf"$\lambda = \rho(\Delta t_b)\,\lambda_{{all}},\ \lambda_{{all}} = {rhs}$"
 

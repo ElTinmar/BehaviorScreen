@@ -14,13 +14,15 @@ TRUE = {"B": 3.0, "f_dip": 0.5, "t_dip": 0.1, "k_dip": 1.0, "alpha_B": 0.0,
         "JT_z0": -1.6, "JT_alpha": 0.0, "JT_A": 1.0, "JT_alpha_A": 0.0, "JT_t_peak": 0.15,
         "JT_osc_a1": 0.15, "JT_osc_b1": 0.3, "JT_osc_a2": -0.15, "JT_osc_b2": -0.2, "JT_osc_alpha": 0.0,
         "JT_side_z0": 1.0, "JT_side_alpha": 0.0, "RT_z0": -1.0, "RT_alpha": 0.0, "RT_side_z0": -0.3, "RT_side_alpha": 0.0,
-        "JT_memory_A": 1.5, "JT_memory_t_peak": 0.25, "tau_refractory": 0.4, "k_refractory": 3.0, "s_JT": 0.6, "r_dispersion": 8.0}
+        "JT_memory_A": 1.5, "JT_memory_t_peak": 0.25, "tau_refractory": 0.4, "k_refractory": 3.0, "s_JT": 0.6, "r_dispersion": 8.0,
+        "JT_side_memory_A": 1.2, "JT_side_memory_t_peak": 0.3, "JT_interval": -0.5, "RT_interval": 0.6}
 
 
-def typed_sides(memory: bool = True) -> TypedSidesProcess:
+def typed_sides(memory: bool = True, side_memory: bool = False, interval: bool = False) -> TypedSidesProcess:
     hunting = SidedType("JT", (JT,), LogOdds.oscillating(LogOdds.onset_pulse(A_init=1.0, k=1.0), FREQUENCY), LogOdds.trend())
     routine = SidedType("RT", (RT,), LogOdds.trend(), LogOdds.trend())
-    return TypedSidesProcess(RateKernelFactory.onset_dip(), [hunting, routine], RenewalKernelFactory.weibull_recovery(), memory=memory)
+    return TypedSidesProcess(RateKernelFactory.onset_dip(), [hunting, routine], RenewalKernelFactory.weibull_recovery(), memory=memory,
+                             side_memory=side_memory, interval=interval)
 
 
 def simulated(model, n_fish: int, seed: int):
@@ -65,4 +67,22 @@ def test_a_fit_recovers_the_oscillation_the_memory_and_the_fish_effect() -> None
     got = dict(zip(fitted.param_names, fitted.params_))
     tolerances = {"JT_osc_b1": 0.1, "JT_osc_a2": 0.1, "JT_memory_A": 0.4, "JT_memory_t_peak": 0.08, "RT_side_z0": 0.1, "s_JT": 0.2, "JT_side_z0": 0.15}
     for name, tolerance in tolerances.items():
+        assert got[name] == pytest.approx(TRUE[name], abs=tolerance), name
+
+
+def test_a_fit_recovers_the_side_memory_and_the_types_following_the_gap_before() -> None:
+    """J-turns pull the next ones to their side, J-turns come after short gaps and routine turns after long ones."""
+    model = typed_sides(side_memory=True, interval=True)
+    dataset = simulated(model, 60, 3)
+    stream = dataset.event_fish_idx * dataset.num_trials + dataset.event_trials_idx
+    order = np.lexsort((dataset.event_times, stream))
+    jt = order[dataset.marks["category"][order] == JT]
+    same_stream, close = stream[jt][1:] == stream[jt][:-1], np.diff(dataset.event_times[jt]) < 0.5
+    side = dataset.marks["laterality"][jt]
+    assert np.mean((side[1:] == side[:-1])[same_stream & close]) > np.mean((side[1:] == side[:-1])[same_stream & ~close]) + 0.05
+    start = np.array(model.initial_guesses)
+    assert model.nll(start, dataset) == pytest.approx(model._nll(list(start), dataset), rel=1e-9)  # JAX = NumPy
+    model.fit(dataset)
+    got = dict(zip(model.param_names, model.params_))
+    for name, tolerance in {"JT_side_memory_A": 0.35, "JT_side_memory_t_peak": 0.12, "JT_interval": 0.12, "RT_interval": 0.12, "JT_memory_A": 0.4}.items():
         assert got[name] == pytest.approx(TRUE[name], abs=tolerance), name

@@ -229,7 +229,7 @@ def typed_sides_events(dataset: PointProcessDataset, model: PointProcess) -> Dic
     """
     base = typed_sides_model(model)
     types, marks = base.typed_sides, base.typed_sides.marks(dataset)
-    z = types.log_odds(dataset.event_times, dataset.event_trials_idx, marks["lag"], base.params_)
+    z = types.log_odds(dataset.event_times, dataset.event_trials_idx, marks, base.params_)
     spread = {key: model.params_[model._effect_idx[name]] for name, keys in getattr(model, "effects", {}).items() for key in keys}
     nodes, weights = np.polynomial.hermite_e.hermegauss(15)
     out = {}
